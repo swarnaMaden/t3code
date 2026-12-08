@@ -9,9 +9,9 @@ export const STUDIO_BRIDGE_JS = String.raw`/* studio-bridge: written by T3 Code'
  * Screen contract (stable):
  *   reads   data-go, data-screen, data-states, data-bind, named form controls
  *   reads   ?state= ?variant= ?theme=  ->  data-state / data-variant / data-theme on <html>
- *   exposes window.studio.{go, data, screen, set} and the "studio:state" event
+ *   exposes window.studio.{go, apply, data, screen, set} and the "studio:state" event
  * Live reload: when served by the studio, a CSS change swaps stylesheets in place and a change
- * to the open screen reloads it, keeping scroll.
+ * to the open screen reloads it, keeping scroll. A framed screen gets changes from its board.
  */
 (function () {
   var html = document.documentElement;
@@ -96,25 +96,28 @@ export const STUDIO_BRIDGE_JS = String.raw`/* studio-bridge: written by T3 Code'
     if (y) { sessionStorage.removeItem(SCROLL); scrollTo(0, Number(y)); }
   });
 
-  if (location.protocol.indexOf("http") === 0 && "EventSource" in window) {
+  function apply(change) {
+    if (change.kind === "css") {
+      document.querySelectorAll('link[rel="stylesheet"]').forEach(function (link) {
+        var u = new URL(link.href);
+        u.searchParams.set("v", Date.now().toString(36));
+        link.href = u.href;
+      });
+    } else if (change.kind === "page" && change.path === location.pathname) {
+      sessionStorage.setItem(SCROLL, String(scrollY));
+      location.reload();
+    }
+  }
+
+  // A framed screen (a board card) gets changes from the board, which holds the one connection.
+  if (window.top === window && location.protocol.indexOf("http") === 0 && "EventSource" in window) {
     var events = new EventSource("/__studio/events");
-    events.onmessage = function (m) {
-      var change = JSON.parse(m.data);
-      if (change.kind === "css") {
-        document.querySelectorAll('link[rel="stylesheet"]').forEach(function (link) {
-          var u = new URL(link.href);
-          u.searchParams.set("v", Date.now().toString(36));
-          link.href = u.href;
-        });
-      } else if (change.kind === "page" && change.path === location.pathname) {
-        sessionStorage.setItem(SCROLL, String(scrollY));
-        location.reload();
-      }
-    };
+    events.onmessage = function (m) { apply(JSON.parse(m.data)); };
   }
 
   window.studio = {
     go: go,
+    apply: apply,
     get data() { return readBag(); },
     get screen() {
       var root = document.querySelector("[data-screen]");
@@ -127,6 +130,137 @@ export const STUDIO_BRIDGE_JS = String.raw`/* studio-bridge: written by T3 Code'
     },
   };
 })();
+`;
+
+/**
+ * The board, served at `/__studio/board` from memory (never written to the project). Every
+ * screen as a live thumbnail; `?screen=<journey>/<id>` compares one screen's variants and
+ * states. Also `?journey=`, `?theme=` and `?frame=phone|tablet|desktop`. Holds the only live
+ * reload connection and hands each change to its frames, which skip their own.
+ */
+export const STUDIO_BOARD_HTML = String.raw`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board</title>
+<style>
+  :root { color-scheme: light dark; font: 13px/1.4 system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; background: Canvas; color: CanvasText; }
+  h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+  section + section { margin-top: 24px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 16px; }
+  .card { display: block; color: inherit; text-decoration: none; }
+  .frame { position: relative; overflow: hidden; border-radius: 8px; background: #fff;
+    outline: 1px solid color-mix(in srgb, CanvasText 14%, transparent); }
+  .card:hover .frame { outline: 2px solid Highlight; }
+  .frame iframe { position: absolute; inset: 0 auto auto 0; border: 0; transform-origin: 0 0;
+    pointer-events: none; }
+  .label { margin-top: 6px; }
+  .muted { opacity: 0.6; }
+  .empty { opacity: 0.6; }
+</style>
+</head>
+<body>
+<main id="board"></main>
+<script>
+(function () {
+  var FRAMES = {
+    phone: { width: 390, height: 844, thumb: 180 },
+    tablet: { width: 1024, height: 768, thumb: 300 },
+    desktop: { width: 1440, height: 900, thumb: 360 },
+  };
+  var query = new URLSearchParams(location.search);
+  var theme = query.get("theme");
+  var frame = FRAMES[query.get("frame")] || FRAMES.phone;
+  var only = query.get("screen");
+  var journeyOnly = query.get("journey");
+  if (theme === "light" || theme === "dark") document.documentElement.style.colorScheme = theme;
+  var root = document.getElementById("board");
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+    (children || []).forEach(function (child) {
+      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    });
+    return node;
+  }
+
+  function screenUrl(screen, variant, state) {
+    var file = variant ? screen.file.replace(/\.html$/, "--" + variant + ".html") : screen.file;
+    var params = new URLSearchParams();
+    if (state) params.set("state", state);
+    if (theme === "light" || theme === "dark") params.set("theme", theme);
+    var search = params.toString();
+    return "/" + file + (search ? "?" + search : "");
+  }
+
+  function card(screen, variant, state, detail) {
+    var url = screenUrl(screen, variant, state);
+    var scale = frame.thumb / frame.width;
+    var iframe = el("iframe", {
+      src: url, loading: "lazy", tabindex: "-1", scrolling: "no", "aria-hidden": "true",
+    });
+    iframe.style.width = frame.width + "px";
+    iframe.style.height = frame.height + "px";
+    iframe.style.transform = "scale(" + scale + ")";
+    var box = el("div", { class: "frame" }, [iframe]);
+    box.style.width = frame.thumb + "px";
+    box.style.height = Math.round(frame.height * scale) + "px";
+    var label = el("div", { class: "label" }, [screen.title || screen.id]);
+    if (detail) label.appendChild(el("span", { class: "muted" }, [" · " + detail]));
+    return el("a", { class: "card", href: url }, [box, label]);
+  }
+
+  function render(state) {
+    root.textContent = "";
+    var shown = 0;
+    state.journeys.forEach(function (journey) {
+      if (journeyOnly && journey.name !== journeyOnly) return;
+      var cards = [];
+      journey.screens.forEach(function (screen) {
+        if (only && only !== journey.name + "/" + screen.id) return;
+        if (!only) return cards.push(card(screen, null, null, ""));
+        var states = screen.states.length > 0 ? screen.states : [null];
+        [null].concat(screen.variants).forEach(function (variant) {
+          states.forEach(function (s) {
+            var parts = [variant || "default"];
+            if (s) parts.push(s);
+            cards.push(card(screen, variant, s, parts.join(" · ")));
+          });
+        });
+      });
+      if (cards.length === 0) return;
+      shown += cards.length;
+      root.appendChild(el("section", {}, [
+        el("h2", {}, [journey.title || journey.name]),
+        el("div", { class: "grid" }, cards),
+      ]));
+    });
+    if (shown === 0) root.appendChild(el("p", { class: "empty" }, ["No screens yet."]));
+    document.title = only ? "Compare" : "Board";
+  }
+
+  function load() {
+    fetch("/__studio/state.json", { cache: "no-store" })
+      .then(function (response) { return response.json(); })
+      .then(render);
+  }
+
+  load();
+  var events = new EventSource("/__studio/events");
+  events.onmessage = function (m) {
+    var change = JSON.parse(m.data);
+    if (change.kind === "state") return load();
+    document.querySelectorAll("iframe").forEach(function (iframe) {
+      try { iframe.contentWindow.studio.apply(change); } catch (error) {}
+    });
+  };
+})();
+</script>
+</body>
+</html>
 `;
 
 /** Read by agents working in design/. Short on purpose: it is loaded into context. */

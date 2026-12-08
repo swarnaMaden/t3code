@@ -5,10 +5,13 @@ import {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
+  Columns2Icon,
   LaptopIcon,
+  LayoutGridIcon,
   Maximize2Icon,
   MonitorIcon,
   MoonIcon,
+  RectangleVerticalIcon,
   SmartphoneIcon,
   SunIcon,
   TabletIcon,
@@ -26,10 +29,17 @@ import {
 } from "../ui/select";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
+  DESIGN_FRAMES,
   DESIGN_THEMES,
+  type DesignFrame,
+  type DesignScreenRef,
   type DesignTheme,
+  designBoardUrl,
+  designEntryUrl,
   designScreenUrl,
+  findScreen,
   locateDesignUrl,
+  screenKey,
 } from "./designStudioUrl";
 
 const VIEWPORTS = [
@@ -39,17 +49,31 @@ const VIEWPORTS = [
   { id: "1440", width: 1440, height: 900 },
 ] as const;
 
-const viewportId = (setting: PreviewViewportSetting) =>
+type ViewportId = (typeof VIEWPORTS)[number]["id"];
+
+const viewportId = (setting: PreviewViewportSetting): ViewportId | null =>
   setting._tag === "fill"
     ? "fill"
     : (VIEWPORTS.find((entry) => entry.width === setting.width && entry.height === setting.height)
         ?.id ?? null);
 
+/** The board's cards take the device the screen was being viewed at. */
+const FRAME_OF_VIEWPORT: Record<ViewportId, DesignFrame> = {
+  fill: "phone",
+  "390": "phone",
+  "1024": "tablet",
+  "1440": "desktop",
+};
+
+const VIEWS = ["screen", "board", "compare"] as const;
+type View = (typeof VIEWS)[number];
+
 const DEFAULT_VARIANT = "\u0000default";
 
 /**
- * Controls for a Design Studio screen, shown above the preview while the tab is on one:
- * screen, variant, state, theme and viewport. Everything else (pick, comment) is the preview's own.
+ * Controls for Design Studio, shown above the preview while the tab is on one of its pages:
+ * view (one screen, the board, or one screen's variants and states side by side), screen,
+ * variant, state, theme and size. Everything else (pick, comment) is the preview's own.
  */
 export function DesignStudioBar(props: {
   readonly environmentId: EnvironmentId;
@@ -64,9 +88,37 @@ export function DesignStudioBar(props: {
   const location = studio ? locateDesignUrl(studio, props.url) : null;
   if (!studio || !location) return null;
 
-  const go = (next: Partial<Parameters<typeof designScreenUrl>[1]>) =>
-    props.onNavigate(designScreenUrl(studio, { ...location, ...next }));
-  const screenKey = `${location.journey.name}/${location.screen.id}`;
+  const theme = location.theme;
+  const current: DesignScreenRef | null = location.view === "screen" ? location : location.compare;
+  const view: View = location.view === "screen" ? "screen" : location.compare ? "compare" : "board";
+  const frame =
+    location.view === "board"
+      ? location.frame
+      : FRAME_OF_VIEWPORT[viewportId(props.viewport) ?? "fill"];
+  const canCompare =
+    current !== null && (current.screen.variants.length > 0 || current.screen.states.length > 1);
+
+  const openScreen = (ref: DesignScreenRef) =>
+    props.onNavigate(
+      designScreenUrl(studio, { screen: ref.screen, variant: null, state: null, theme }),
+    );
+  const openBoard = (next: {
+    readonly compare: DesignScreenRef | null;
+    readonly theme?: DesignTheme;
+    readonly frame?: DesignFrame;
+  }) => props.onNavigate(designBoardUrl(studio, { theme, frame, ...next }));
+  const goScreen = (next: Partial<Parameters<typeof designScreenUrl>[1]>) => {
+    if (location.view === "screen") {
+      props.onNavigate(designScreenUrl(studio, { ...location, ...next }));
+    }
+  };
+
+  const viewIcons = { screen: RectangleVerticalIcon, board: LayoutGridIcon, compare: Columns2Icon };
+  const viewLabels: Record<View, string> = {
+    screen: gt`One screen`,
+    board: gt`All screens`,
+    compare: gt`Compare variants and states`,
+  };
   const themeIcons: Record<DesignTheme, typeof SunIcon> = {
     system: MonitorIcon,
     light: SunIcon,
@@ -89,25 +141,64 @@ export function DesignStudioBar(props: {
     "1024": gt`Tablet, 1024 wide`,
     "1440": gt`Desktop, 1440 wide`,
   };
+  const frameIcons = { phone: SmartphoneIcon, tablet: TabletIcon, desktop: LaptopIcon };
+  const frameLabels: Record<DesignFrame, string> = {
+    phone: gt`Phone cards`,
+    tablet: gt`Tablet cards`,
+    desktop: gt`Desktop cards`,
+  };
 
   return (
     <div
       className="flex min-w-0 items-center gap-1.5 border-b border-border px-2 py-1"
       data-design-studio-bar
     >
-      <Select
-        value={screenKey}
+      <ToggleGroup
+        aria-label={gt`View`}
+        variant="segmented"
+        className="shrink-0"
+        value={[view]}
         onValueChange={(value) => {
-          for (const journey of studio.journeys) {
-            const screen = journey.screens.find((s) => `${journey.name}/${s.id}` === value);
-            if (screen) return go({ screen, variant: null, state: null });
+          const next = VIEWS.find((candidate) => candidate === value[0]);
+          if (next === "board") return openBoard({ compare: null });
+          if (next === "compare" && current) return openBoard({ compare: current });
+          if (next === "screen") {
+            if (current) return openScreen(current);
+            const entry = designEntryUrl(studio);
+            if (entry) props.onNavigate(entry);
           }
+        }}
+      >
+        {VIEWS.map((entry) => {
+          const Icon = viewIcons[entry];
+          return (
+            <Toggle
+              key={entry}
+              value={entry}
+              aria-label={viewLabels[entry]}
+              title={viewLabels[entry]}
+              disabled={entry === "compare" && !canCompare}
+            >
+              <Icon className="size-3.5" />
+            </Toggle>
+          );
+        })}
+      </ToggleGroup>
+
+      <Select
+        value={current ? screenKey(current) : null}
+        onValueChange={(value) => {
+          const next = value === null ? null : findScreen(studio, value);
+          if (!next) return;
+          if (view === "compare") return openBoard({ compare: next });
+          openScreen(next);
         }}
       >
         <SelectTrigger size="compact" aria-label={gt`Screen`} className="w-auto min-w-0 max-w-56">
           <SelectValue>
-            {location.journey.title ?? location.journey.name} ›{" "}
-            {location.screen.title ?? location.screen.id}
+            {current
+              ? `${current.journey.title ?? current.journey.name} › ${current.screen.title ?? current.screen.id}`
+              : gt`All screens`}
           </SelectValue>
         </SelectTrigger>
         <SelectPopup alignItemWithTrigger={false}>
@@ -115,7 +206,7 @@ export function DesignStudioBar(props: {
             <SelectGroup key={journey.name}>
               <SelectGroupLabel>{journey.title ?? journey.name}</SelectGroupLabel>
               {journey.screens.map((screen) => (
-                <SelectItem key={screen.id} value={`${journey.name}/${screen.id}`}>
+                <SelectItem key={screen.id} value={screenKey({ journey, screen })}>
                   {screen.title ?? screen.id}
                 </SelectItem>
               ))}
@@ -124,11 +215,11 @@ export function DesignStudioBar(props: {
         </SelectPopup>
       </Select>
 
-      {location.screen.variants.length > 0 ? (
+      {location.view === "screen" && location.screen.variants.length > 0 ? (
         <Select
           value={location.variant ?? DEFAULT_VARIANT}
           onValueChange={(value) =>
-            go({ variant: value === DEFAULT_VARIANT || value === null ? null : value })
+            goScreen({ variant: value === DEFAULT_VARIANT || value === null ? null : value })
           }
         >
           <SelectTrigger size="compact" aria-label={gt`Variant`} className="w-auto min-w-0">
@@ -145,10 +236,10 @@ export function DesignStudioBar(props: {
         </Select>
       ) : null}
 
-      {location.screen.states.length > 0 ? (
+      {location.view === "screen" && location.screen.states.length > 0 ? (
         <Select
           value={location.state ?? location.screen.states[0] ?? null}
-          onValueChange={(value) => go({ state: value })}
+          onValueChange={(value) => goScreen({ state: value })}
         >
           <SelectTrigger size="compact" aria-label={gt`State`} className="w-auto min-w-0">
             <SelectValue />
@@ -167,54 +258,82 @@ export function DesignStudioBar(props: {
         <ToggleGroup
           aria-label={gt`Theme`}
           variant="segmented"
-          value={[location.theme]}
+          value={[theme]}
           onValueChange={(value) => {
-            const next = DESIGN_THEMES.find((theme) => theme === value[0]);
-            if (next) go({ theme: next });
+            const next = DESIGN_THEMES.find((candidate) => candidate === value[0]);
+            if (!next) return;
+            if (location.view === "screen") goScreen({ theme: next });
+            else openBoard({ compare: location.compare, theme: next });
           }}
         >
-          {DESIGN_THEMES.map((theme) => {
-            const Icon = themeIcons[theme];
+          {DESIGN_THEMES.map((entry) => {
+            const Icon = themeIcons[entry];
             return (
               <Toggle
-                key={theme}
-                value={theme}
-                aria-label={themeLabels[theme]}
-                title={themeLabels[theme]}
+                key={entry}
+                value={entry}
+                aria-label={themeLabels[entry]}
+                title={themeLabels[entry]}
               >
                 <Icon className="size-3.5" />
               </Toggle>
             );
           })}
         </ToggleGroup>
-        <ToggleGroup
-          aria-label={gt`Viewport`}
-          variant="segmented"
-          value={[viewportId(props.viewport) ?? ""]}
-          onValueChange={(value) => {
-            const entry = VIEWPORTS.find((candidate) => candidate.id === value[0]);
-            if (!entry) return;
-            props.onViewport(
-              entry.id === "fill"
-                ? FILL_PREVIEW_VIEWPORT
-                : { _tag: "freeform", width: entry.width, height: entry.height },
-            );
-          }}
-        >
-          {VIEWPORTS.map((entry) => {
-            const Icon = viewportIcons[entry.id];
-            return (
-              <Toggle
-                key={entry.id}
-                value={entry.id}
-                aria-label={viewportLabels[entry.id]}
-                title={viewportLabels[entry.id]}
-              >
-                <Icon className="size-3.5" />
-              </Toggle>
-            );
-          })}
-        </ToggleGroup>
+        {location.view === "board" ? (
+          <ToggleGroup
+            aria-label={gt`Card size`}
+            variant="segmented"
+            value={[location.frame]}
+            onValueChange={(value) => {
+              const next = DESIGN_FRAMES.find((candidate) => candidate === value[0]);
+              if (next) openBoard({ compare: location.compare, frame: next });
+            }}
+          >
+            {DESIGN_FRAMES.map((entry) => {
+              const Icon = frameIcons[entry];
+              return (
+                <Toggle
+                  key={entry}
+                  value={entry}
+                  aria-label={frameLabels[entry]}
+                  title={frameLabels[entry]}
+                >
+                  <Icon className="size-3.5" />
+                </Toggle>
+              );
+            })}
+          </ToggleGroup>
+        ) : (
+          <ToggleGroup
+            aria-label={gt`Viewport`}
+            variant="segmented"
+            value={[viewportId(props.viewport) ?? ""]}
+            onValueChange={(value) => {
+              const entry = VIEWPORTS.find((candidate) => candidate.id === value[0]);
+              if (!entry) return;
+              props.onViewport(
+                entry.id === "fill"
+                  ? FILL_PREVIEW_VIEWPORT
+                  : { _tag: "freeform", width: entry.width, height: entry.height },
+              );
+            }}
+          >
+            {VIEWPORTS.map((entry) => {
+              const Icon = viewportIcons[entry.id];
+              return (
+                <Toggle
+                  key={entry.id}
+                  value={entry.id}
+                  aria-label={viewportLabels[entry.id]}
+                  title={viewportLabels[entry.id]}
+                >
+                  <Icon className="size-3.5" />
+                </Toggle>
+              );
+            })}
+          </ToggleGroup>
+        )}
       </div>
     </div>
   );

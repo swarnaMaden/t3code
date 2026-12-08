@@ -40,6 +40,39 @@ it.effect("serves files under design/ only, by their workspace-relative path", (
   }),
 );
 
+it.effect("serves the board and the journeys it lists, without the project path", () =>
+  Effect.gen(function* () {
+    const cwd = makeProject();
+    const site = yield* designSite(cwd);
+    const get = (path: string) =>
+      Effect.promise(() => fetch(`${site.origin.replace("localhost", "127.0.0.1")}${path}`));
+
+    const board = yield* get("/__studio/board");
+    expect(board.status).toBe(200);
+    expect(board.headers.get("content-type")).toContain("text/html");
+
+    const journeys = [
+      {
+        name: "a",
+        title: null,
+        entry: "start",
+        screens: [
+          {
+            id: "start",
+            title: null,
+            file: "design/journeys/a/start.html",
+            variants: [],
+            states: [],
+          },
+        ],
+      },
+    ];
+    site.publish({ cwd, initialized: true, origin: site.origin, journeys });
+    const state = yield* get("/__studio/state.json");
+    expect(yield* Effect.promise(() => state.json())).toEqual({ journeys });
+  }),
+);
+
 it("classifies changes for live reload", () => {
   expect(classifyChange("design/styles.css")).toEqual({ kind: "css", path: "/design/styles.css" });
   expect(classifyChange("design/journeys/a/start.html").kind).toBe("page");

@@ -155,7 +155,9 @@ const make = Effect.gen(function* () {
   const openSite = Effect.fn("DesignStudio.openSite")(function* (cwd: string) {
     const site = yield* designSite(cwd).pipe(Scope.provide(sitesScope));
     const updates = yield* PubSub.sliding<Published>(1);
-    const published = yield* Ref.make<Published>({ seq: 0, state: yield* scan(cwd, site.origin) });
+    const initial = yield* scan(cwd, site.origin);
+    yield* Effect.sync(() => site.publish(initial));
+    const published = yield* Ref.make<Published>({ seq: 0, state: initial });
     const refreshLock = yield* Semaphore.make(1);
     const watching = yield* Ref.make(false);
 
@@ -167,6 +169,7 @@ const make = Effect.gen(function* () {
         if (Equal.equals(previous.state, state)) return previous.state;
         const next = { seq: previous.seq + 1, state };
         yield* Ref.set(published, next);
+        yield* Effect.sync(() => site.publish(state));
         yield* PubSub.publish(updates, next);
         return state;
       }),

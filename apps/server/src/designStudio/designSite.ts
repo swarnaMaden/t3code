@@ -3,11 +3,23 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
-import { DESIGN_STUDIO_FOLDER, DesignStudioError } from "@t3tools/contracts";
+import {
+  DESIGN_STUDIO_FOLDER,
+  DesignStudioError,
+  type DesignStudioState,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
-/** What a screen does on a change: swap stylesheets, reload if it is the changed page, or nothing. */
-export type DesignChange = { readonly kind: "css" | "page" | "other"; readonly path: string };
+import { STUDIO_BOARD_HTML } from "./templates.ts";
+
+/**
+ * What a screen does on a change: swap stylesheets, reload if it is the changed page, or nothing.
+ * `state` tells boards the list of screens changed; screens ignore it.
+ */
+export type DesignChange = {
+  readonly kind: "css" | "page" | "state" | "other";
+  readonly path: string;
+};
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -73,10 +85,13 @@ const serveFile = async (
   }
 };
 
+const STATE_PATH = "/__studio/state.json";
+
 /**
  * Serves `<cwd>/design/` on a loopback port. URL paths equal workspace-relative paths, so
  * `/design/journeys/x/list.html` is `design/journeys/x/list.html`. `broadcast` tells open
- * screens about a change over SSE (`/__studio/events`). Closed with the scope.
+ * screens about a change over SSE (`/__studio/events`). `publish` sets what the board lists
+ * (`/__studio/board`, reading `/__studio/state.json`) and tells open boards. Closed with the scope.
  */
 export const designSite = (cwd: string) =>
   Effect.acquireRelease(
@@ -86,6 +101,9 @@ export const designSite = (cwd: string) =>
         const realCwd = await NodeFSP.realpath(cwd);
         const designRoot = NodePath.join(realCwd, DESIGN_STUDIO_FOLDER);
         const listeners = new Set<NodeHttp.ServerResponse>();
+        let stateJson = '{"journeys":[]}';
+        const sendText = (response: NodeHttp.ServerResponse, type: string, body: string) =>
+          response.writeHead(200, { "content-type": type, "cache-control": "no-store" }).end(body);
         const server = NodeHttp.createServer((request, response) => {
           const url = new URL(request.url ?? "/", "http://localhost");
           if (request.method !== "GET" && request.method !== "HEAD") {
@@ -103,6 +121,12 @@ export const designSite = (cwd: string) =>
             request.on("close", () => listeners.delete(response));
             return;
           }
+          if (url.pathname === "/__studio/board") {
+            return sendText(response, "text/html; charset=utf-8", STUDIO_BOARD_HTML);
+          }
+          if (url.pathname === STATE_PATH) {
+            return sendText(response, "application/json; charset=utf-8", stateJson);
+          }
           void serveFile(realCwd, designRoot, url.pathname, response);
         });
         await new Promise<void>((resolve, reject) => {
@@ -111,14 +135,19 @@ export const designSite = (cwd: string) =>
         });
         const address = server.address();
         const port = typeof address === "object" && address !== null ? address.port : 0;
+        const broadcast = (change: DesignChange) => {
+          const message = `data: ${JSON.stringify(change)}\n\n`;
+          for (const listener of listeners) listener.write(message);
+        };
         return {
           server,
           listeners,
           // `localhost`, not 127.0.0.1: desktop previews of remote environments tunnel localhost.
           origin: `http://localhost:${port}`,
-          broadcast: (change: DesignChange) => {
-            const message = `data: ${JSON.stringify(change)}\n\n`;
-            for (const listener of listeners) listener.write(message);
+          broadcast,
+          publish: (state: DesignStudioState) => {
+            stateJson = JSON.stringify({ journeys: state.journeys });
+            broadcast({ kind: "state", path: STATE_PATH });
           },
         };
       },
@@ -131,4 +160,4 @@ export const designSite = (cwd: string) =>
         server.close(() => resume(Effect.void));
         server.closeAllConnections();
       }),
-  ).pipe(Effect.map(({ origin, broadcast }) => ({ origin, broadcast })));
+  ).pipe(Effect.map(({ origin, broadcast, publish }) => ({ origin, broadcast, publish })));

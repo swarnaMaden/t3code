@@ -1,7 +1,12 @@
 import type { DesignStudioState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { designEntryUrl, designScreenUrl, locateDesignUrl } from "./designStudioUrl";
+import {
+  designBoardUrl,
+  designEntryUrl,
+  designScreenUrl,
+  locateDesignUrl,
+} from "./designStudioUrl";
 
 const studio: DesignStudioState = {
   cwd: "/work",
@@ -37,9 +42,33 @@ describe("designStudioUrl", () => {
     const url =
       "http://localhost:4100/design/journeys/checkout/cart--dense.html?state=empty&theme=dark";
     const location = locateDesignUrl(studio, url);
-    expect(location).toMatchObject({ variant: "dense", state: "empty", theme: "dark" });
-    expect(location?.screen.id).toBe("cart");
-    expect(designScreenUrl(studio, location!)).toBe(url);
+    expect(location).toMatchObject({
+      view: "screen",
+      variant: "dense",
+      state: "empty",
+      theme: "dark",
+    });
+    if (location?.view !== "screen") throw new Error("expected a screen");
+    expect(location.screen.id).toBe("cart");
+    expect(designScreenUrl(studio, location)).toBe(url);
+  });
+
+  it("locates the board and a comparison, and round-trips them", () => {
+    const board = "http://localhost:4100/__studio/board";
+    expect(locateDesignUrl(studio, board)).toEqual({
+      view: "board",
+      compare: null,
+      theme: "system",
+      frame: "phone",
+    });
+    expect(designBoardUrl(studio, { compare: null, theme: "system", frame: "phone" })).toBe(board);
+
+    const compare = `${board}?screen=checkout%2Fcart&theme=dark&frame=desktop`;
+    const location = locateDesignUrl(studio, compare);
+    if (location?.view !== "board") throw new Error("expected the board");
+    expect(location.compare?.screen.id).toBe("cart");
+    expect(location).toMatchObject({ theme: "dark", frame: "desktop" });
+    expect(designBoardUrl(studio, location)).toBe(compare);
   });
 
   it("ignores other origins, unknown files, and lookalike origins", () => {
