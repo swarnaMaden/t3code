@@ -349,3 +349,113 @@ html[data-state="empty"] [data-when~="empty"], html[data-state="ready"] [data-wh
 
 /** Claude Code reads nested CLAUDE.md files, not AGENTS.md; this imports the same guide. */
 export const DESIGN_CLAUDE_MD = "@AGENTS.md\n";
+
+/**
+ * The text editor, served at `/__studio/edit.js` from memory. The site adds its tag to a screen
+ * served with `?edit`, with the file's hash in `data-base`. Click a text element to change it;
+ * Enter or leaving it saves, Escape cancels. Links and `data-go` don't navigate while editing.
+ */
+export const STUDIO_EDITOR_JS = String.raw`(function () {
+  var base = document.currentScript && document.currentScript.dataset.base;
+  if (!base) return;
+  var SKIP = ["SCRIPT", "STYLE", "TEMPLATE", "TEXTAREA", "TITLE", "NOSCRIPT"];
+  var style = document.createElement("style");
+  style.textContent =
+    "[data-t3-hover]{outline:2px dashed #3b82f6;outline-offset:2px;cursor:text}" +
+    "[data-t3-editing]{outline:2px solid #3b82f6;outline-offset:2px;cursor:text}" +
+    "#t3-edit-toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;" +
+    "padding:6px 12px;border-radius:6px;background:#111;color:#fff;font:13px system-ui;display:none}";
+  document.head.appendChild(style);
+  var toast = document.createElement("div");
+  toast.id = "t3-edit-toast";
+  document.body.appendChild(toast);
+  function say(text) {
+    toast.textContent = text;
+    toast.style.display = "block";
+    setTimeout(function () { toast.style.display = "none"; }, 3000);
+  }
+
+  // Editable: written in the source (has an offset), holds only text, and the bridge doesn't fill it.
+  function editableAt(node) {
+    var el = node instanceof Element ? node.closest("[data-t3-at]") : null;
+    if (!el || SKIP.indexOf(el.tagName) !== -1 || el.closest("[data-bind]")) return null;
+    if (!el.firstChild || !el.textContent.trim()) return null;
+    for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType !== 3) return null;
+    return el;
+  }
+
+  var hovered = null;
+  var editing = null;
+  var original = "";
+  document.addEventListener("mouseover", function (e) {
+    var el = editing ? null : editableAt(e.target);
+    if (hovered && hovered !== el) hovered.removeAttribute("data-t3-hover");
+    hovered = el;
+    if (el) el.setAttribute("data-t3-hover", "");
+  });
+
+  function reload() {
+    sessionStorage.setItem("studio.scroll", String(scrollY));
+    location.reload();
+  }
+
+  function stop(save) {
+    var el = editing;
+    if (!el) return;
+    editing = null;
+    el.removeAttribute("contenteditable");
+    el.removeAttribute("data-t3-editing");
+    var text = el.textContent;
+    if (!save || text.trim() === original.trim()) { el.textContent = original; return; }
+    fetch("/__studio/edit", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: location.pathname, at: Number(el.getAttribute("data-t3-at")), base: base, text: text }),
+    }).then(function (r) {
+      // On success the file watcher reloads the page.
+      if (r.ok) return;
+      if (r.status === 409) return reload();
+      el.textContent = original;
+      return r.text().then(say);
+    }, function () {
+      el.textContent = original;
+      say("Could not reach the studio.");
+    });
+  }
+
+  function start(el) {
+    if (hovered) hovered.removeAttribute("data-t3-hover");
+    hovered = null;
+    editing = el;
+    original = el.textContent;
+    el.setAttribute("data-t3-editing", "");
+    el.setAttribute("contenteditable", "plaintext-only");
+    el.focus();
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  // Capture on window runs before the bridge's data-go handler on document.
+  // Clicks inside the edited element are stopped too: Space in a <button> fires one.
+  addEventListener("click", function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (editing && editing.contains(e.target)) return;
+    if (editing) stop(true);
+    var el = editableAt(e.target);
+    if (el) start(el);
+  }, true);
+  addEventListener("submit", function (e) { e.preventDefault(); e.stopPropagation(); }, true);
+  addEventListener("focusout", function (e) { if (editing && e.target === editing) stop(true); }, true);
+  addEventListener("keydown", function (e) {
+    if (!editing) return;
+    if (e.key === "Escape") { e.preventDefault(); stop(false); }
+    else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); stop(true); }
+    // In a <button>, Space presses it instead of typing.
+    else if (e.key === " ") { e.preventDefault(); document.execCommand("insertText", false, " "); }
+  }, true);
+})();
+`;

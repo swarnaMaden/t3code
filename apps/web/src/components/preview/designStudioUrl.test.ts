@@ -38,15 +38,16 @@ const studio: DesignStudioState = {
 };
 
 describe("designStudioUrl", () => {
-  it("locates a variant screen with its state and theme, and round-trips it", () => {
+  it("locates a variant screen with its state, theme and edit mode, and round-trips it", () => {
     const url =
-      "http://localhost:4100/design/journeys/checkout/cart--dense.html?state=empty&theme=dark";
+      "http://localhost:4100/design/journeys/checkout/cart--dense.html?state=empty&theme=dark&edit=1";
     const location = locateDesignUrl(studio, url);
     expect(location).toMatchObject({
       view: "screen",
       variant: "dense",
       state: "empty",
       theme: "dark",
+      edit: true,
     });
     if (location?.view !== "screen") throw new Error("expected a screen");
     expect(location.screen.id).toBe("cart");

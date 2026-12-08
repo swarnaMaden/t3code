@@ -78,3 +78,35 @@ it("classifies changes for live reload", () => {
   expect(classifyChange("design/journeys/a/start.html").kind).toBe("page");
   expect(classifyChange("design/logo.svg").kind).toBe("other");
 });
+
+it.effect("edit mode: serves marked screens and saves text edits from its own pages only", () =>
+  Effect.gen(function* () {
+    const cwd = makeProject();
+    const file = NodePath.join(cwd, "design/journeys/a/start.html");
+    NodeFS.writeFileSync(file, "<main data-screen=start><h1>Hello</h1></main>");
+    const site = yield* designSite(cwd);
+    const origin = site.origin.replace("localhost", "127.0.0.1");
+    const page = yield* Effect.promise(() =>
+      fetch(`${origin}/design/journeys/a/start.html?edit=1`).then((r) => r.text()),
+    );
+    const at = Number(/<h1 data-t3-at="(\d+)"/.exec(page)?.[1]);
+    const base = /data-base="(\w+)"/.exec(page)?.[1];
+    expect(page).toContain('src="/__studio/edit.js"');
+
+    const post = (body: object, from = origin) =>
+      Effect.promise(() =>
+        fetch(`${origin}/__studio/edit`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: from },
+          body: JSON.stringify({ path: "/design/journeys/a/start.html", ...body }),
+        }).then((r) => r.status),
+      );
+
+    expect(yield* post({ at, base, text: "Hi" }, "http://evil.test")).toBe(403);
+    expect(yield* post({ at, base, text: "Hi" })).toBe(200);
+    expect(NodeFS.readFileSync(file, "utf8")).toBe("<main data-screen=start><h1>Hi</h1></main>");
+    // The page still holds the old hash, so a second edit from it is refused.
+    expect(yield* post({ at, base, text: "Hey" })).toBe(409);
+    expect(yield* post({ path: "/secret.html", at, base, text: "x" })).toBe(404);
+  }),
+);

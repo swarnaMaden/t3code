@@ -18,6 +18,8 @@ export interface DesignScreenLocation extends DesignScreenRef {
   readonly variant: string | null;
   readonly state: string | null;
   readonly theme: DesignTheme;
+  /** Edit mode: click text on the screen to change it in the file. */
+  readonly edit: boolean;
 }
 
 /** The board: every screen, or with `compare`, one screen's variants and states. */
@@ -85,6 +87,7 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
         variant,
         state: parsed.searchParams.get("state"),
         theme,
+        edit: parsed.searchParams.has("edit"),
       };
     }
   }
@@ -98,7 +101,7 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
   return search ? `${base}?${search}` : base;
 };
 
-/** The URL for a screen; the bridge reads `state` and `theme` from the query. */
+/** The URL for a screen; the bridge reads `state` and `theme`, the site reads `edit`. */
 export function designScreenUrl(
   studio: DesignStudioState,
   target: {
@@ -106,11 +109,13 @@ export function designScreenUrl(
     readonly variant: string | null;
     readonly state: string | null;
     readonly theme: DesignTheme;
+    readonly edit: boolean;
   },
 ): string {
   return withQuery(`${studio.origin}/${variantFile(target.screen, target.variant)}`, [
     ["state", target.state],
     ["theme", target.theme === "system" ? null : target.theme],
+    ["edit", target.edit ? "1" : null],
   ]);
 }
 
@@ -136,6 +141,6 @@ export function designEntryUrl(studio: DesignStudioState): string | null {
   const screen =
     journey?.screens.find((candidate) => candidate.id === journey.entry) ?? journey?.screens[0];
   return screen
-    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system" })
+    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system", edit: false })
     : null;
 }

@@ -11,6 +11,7 @@ import {
   Maximize2Icon,
   MonitorIcon,
   MoonIcon,
+  PencilIcon,
   RectangleVerticalIcon,
   SmartphoneIcon,
   SunIcon,
@@ -27,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
+import { Toggle as ToggleButton } from "../ui/toggle";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   DESIGN_FRAMES,
@@ -98,9 +100,11 @@ export function DesignStudioBar(props: {
   const canCompare =
     current !== null && (current.screen.variants.length > 0 || current.screen.states.length > 1);
 
+  // Edit mode stays on while moving between screens.
+  const edit = location.view === "screen" && location.edit;
   const openScreen = (ref: DesignScreenRef) =>
     props.onNavigate(
-      designScreenUrl(studio, { screen: ref.screen, variant: null, state: null, theme }),
+      designScreenUrl(studio, { screen: ref.screen, variant: null, state: null, theme, edit }),
     );
   const openBoard = (next: {
     readonly compare: DesignScreenRef | null;
@@ -255,6 +259,18 @@ export function DesignStudioBar(props: {
       ) : null}
 
       <div className="ms-auto flex shrink-0 items-center gap-1.5">
+        {location.view === "screen" ? (
+          <ToggleButton
+            size="compact"
+            variant="ghost"
+            pressed={location.edit}
+            onPressedChange={(pressed) => goScreen({ edit: pressed })}
+            aria-label={gt`Edit text`}
+            title={gt`Edit text: click text on the screen to change it`}
+          >
+            <PencilIcon className="size-3.5" />
+          </ToggleButton>
+        ) : null}
         <ToggleGroup
           aria-label={gt`Theme`}
           variant="segmented"

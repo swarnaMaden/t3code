@@ -9,8 +9,11 @@ import {
   type DesignStudioState,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
-import { STUDIO_BOARD_HTML } from "./templates.ts";
+import { STUDIO_BOARD_HTML, STUDIO_EDITOR_JS } from "./templates.ts";
+import { TextEdit, annotateScreen, applyTextEdit } from "./textEdit.ts";
 
 /**
  * What a screen does on a change: swap stylesheets, reload if it is the changed page, or nothing.
@@ -57,23 +60,39 @@ export const classifyChange = (relativePath: string): DesignChange => {
   };
 };
 
+/**
+ * The real path of a file a screen may load, or null. Only files under design/, and symlinks
+ * may not lead out of it.
+ */
+const resolveDesignFile = async (cwd: string, designRoot: string, urlPath: string) => {
+  const relativePath = decodeURIComponent(urlPath).replace(/^\/+/, "");
+  const requested = NodePath.resolve(cwd, relativePath);
+  if (!requested.startsWith(designRoot + NodePath.sep) || !isServedFile(relativePath)) return null;
+  try {
+    const real = await NodeFSP.realpath(requested);
+    return real.startsWith(designRoot + NodePath.sep) ? real : null;
+  } catch {
+    return null;
+  }
+};
+
+const isHtml = (path: string) => NodePath.extname(path).toLowerCase() === ".html";
+
+/** In edit mode (`?edit`) a screen is served marked for the editor; see `textEdit.ts`. */
 const serveFile = async (
   cwd: string,
   designRoot: string,
-  urlPath: string,
+  url: URL,
   response: NodeHttp.ServerResponse,
 ) => {
-  const relativePath = decodeURIComponent(urlPath).replace(/^\/+/, "");
-  const requested = NodePath.resolve(cwd, relativePath);
-  const notFound = () => response.writeHead(404).end("Not found");
-  if (!requested.startsWith(designRoot + NodePath.sep) || !isServedFile(relativePath)) {
-    return notFound();
-  }
+  const real = await resolveDesignFile(cwd, designRoot, url.pathname);
+  if (!real) return response.writeHead(404).end("Not found");
   try {
-    // Symlinks may not lead out of design/.
-    const real = await NodeFSP.realpath(requested);
-    if (!real.startsWith(designRoot + NodePath.sep)) return notFound();
-    const body = await NodeFSP.readFile(real);
+    const raw = await NodeFSP.readFile(real);
+    const body =
+      url.searchParams.has("edit") && isHtml(real)
+        ? annotateScreen(raw.toString("utf8"), EDITOR_PATH)
+        : raw;
     response.writeHead(200, {
       "content-type":
         CONTENT_TYPES[NodePath.extname(real).toLowerCase()] ?? "application/octet-stream",
@@ -81,17 +100,73 @@ const serveFile = async (
     });
     response.end(body);
   } catch {
-    notFound();
+    response.writeHead(404).end("Not found");
+  }
+};
+
+const readBody = (request: NodeHttp.IncomingMessage, limit: number) =>
+  new Promise<string | null>((resolve) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      body += chunk;
+      if (body.length > limit) {
+        resolve(null);
+        request.destroy();
+      }
+    });
+    request.on("end", () => resolve(body));
+    request.on("error", () => resolve(null));
+  });
+
+const decodeTextEdit = Schema.decodeUnknownOption(Schema.fromJsonString(TextEdit));
+
+/**
+ * `POST /__studio/edit`: one text edit from the editor. Only from the site's own pages: the
+ * Origin must be this host, and a JSON body makes any other origin's request need a CORS
+ * preflight, which this server never grants. The file watcher reloads the page after the write.
+ */
+const handleEdit = async (
+  cwd: string,
+  designRoot: string,
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+) => {
+  const reply = (status: number, message: string) =>
+    response.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(message);
+  if (
+    request.headers.origin !== `http://${request.headers.host}` ||
+    !request.headers["content-type"]?.startsWith("application/json")
+  ) {
+    return reply(403, "Forbidden");
+  }
+  const body = await readBody(request, 64 * 1024);
+  const edit = body === null ? Option.none() : decodeTextEdit(body);
+  if (Option.isNone(edit)) return reply(400, "Bad edit");
+  const real = await resolveDesignFile(cwd, designRoot, edit.value.path);
+  if (!real || !isHtml(real)) return reply(404, "Not found");
+  try {
+    const next = applyTextEdit(await NodeFSP.readFile(real, "utf8"), edit.value);
+    if (next === "changed") return reply(409, "The screen changed since it loaded.");
+    if (next === "not-text") return reply(422, "Only plain text can be edited here.");
+    // Write then rename, so the watcher and readers never see half a file.
+    const temp = NodePath.join(NodePath.dirname(real), `.${NodePath.basename(real)}.t3-edit`);
+    await NodeFSP.writeFile(temp, next);
+    await NodeFSP.rename(temp, real);
+    reply(200, "Saved");
+  } catch {
+    reply(500, "Could not save the edit.");
   }
 };
 
 const STATE_PATH = "/__studio/state.json";
+const EDITOR_PATH = "/__studio/edit.js";
+const EDIT_PATH = "/__studio/edit";
 
 /**
- * Serves `<cwd>/design/` on a loopback port. URL paths equal workspace-relative paths, so
- * `/design/journeys/x/list.html` is `design/journeys/x/list.html`. `broadcast` tells open
- * screens about a change over SSE (`/__studio/events`). `publish` sets what the board lists
- * (`/__studio/board`, reading `/__studio/state.json`) and tells open boards. Closed with the scope.
+ * Serves `<cwd>/design/` on a loopback port; URL paths equal workspace-relative paths.
+ * `broadcast` tells open screens about a change (SSE). `publish` sets what the board lists.
+ * `?edit` serves a screen with the text editor, which saves through `POST /__studio/edit`.
  */
 export const designSite = (cwd: string) =>
   Effect.acquireRelease(
@@ -106,6 +181,10 @@ export const designSite = (cwd: string) =>
           response.writeHead(200, { "content-type": type, "cache-control": "no-store" }).end(body);
         const server = NodeHttp.createServer((request, response) => {
           const url = new URL(request.url ?? "/", "http://localhost");
+          if (url.pathname === EDIT_PATH && request.method === "POST") {
+            void handleEdit(realCwd, designRoot, request, response);
+            return;
+          }
           if (request.method !== "GET" && request.method !== "HEAD") {
             response.writeHead(405).end();
             return;
@@ -127,7 +206,10 @@ export const designSite = (cwd: string) =>
           if (url.pathname === STATE_PATH) {
             return sendText(response, "application/json; charset=utf-8", stateJson);
           }
-          void serveFile(realCwd, designRoot, url.pathname, response);
+          if (url.pathname === EDITOR_PATH) {
+            return sendText(response, "text/javascript; charset=utf-8", STUDIO_EDITOR_JS);
+          }
+          void serveFile(realCwd, designRoot, url, response);
         });
         await new Promise<void>((resolve, reject) => {
           server.once("error", reject);
