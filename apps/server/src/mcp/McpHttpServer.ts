@@ -84,6 +84,8 @@ import * as Feedback from "../feedback/FeedbackService.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { DesignStudioToolkit } from "./toolkits/designStudio/tools.ts";
+import * as DesignStudioHandlers from "./toolkits/designStudio/handlers.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -338,12 +340,14 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback: settings.agentFeedback.mode,
       workflows: settings.workflowsEnabled,
       threadGroups: settings.threadGroupsEnabled,
+      designStudio: settings.designStudioEnabled,
     })),
     Effect.orElseSucceed(() => ({
       linkedEnvironments: false,
       agentFeedback: "off" as const,
       workflows: false,
       threadGroups: false,
+      designStudio: false,
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
@@ -422,7 +426,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
-    const { linkedEnvironments, agentFeedback, workflows, threadGroups } = yield* settingsFlags;
+    const { linkedEnvironments, agentFeedback, workflows, threadGroups, designStudio } =
+      yield* settingsFlags;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
@@ -443,6 +448,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       threadGroups,
+      designStudio,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1598,6 +1604,11 @@ const layerThemeToolkit = toolkitRegistration(ThemeToolkit, ThemeHandlers.layer)
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
+const layerDesignStudioToolkit = toolkitRegistration(
+  DesignStudioToolkit,
+  DesignStudioHandlers.layer,
+);
+
 export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
 
 // Reports may name any tool this server advertises, read when a report arrives.
@@ -1678,6 +1689,7 @@ export const layerTools = Layer.mergeAll(
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,
+  layerDesignStudioToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,

@@ -78,6 +78,7 @@ import { closePreviewSession } from "./closePreviewSession";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
+import { DesignStudioBar } from "./DesignStudioBar";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
@@ -131,6 +132,7 @@ interface Props {
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
   ) => void;
+  workspaceRoot?: string | undefined;
 }
 
 function previewProfileName(
@@ -193,6 +195,7 @@ export function PreviewView({
   configuredUrls,
   visible,
   onSendAnnotation,
+  workspaceRoot,
 }: Props) {
   const gt = useGT();
   const messages = useMessages();
@@ -1042,6 +1045,21 @@ export function PreviewView({
           ) : null
         }
       />
+
+      {url && tabId && runtimeTabId ? (
+        <DesignStudioBar
+          environmentId={threadRef.environmentId}
+          workspaceRoot={workspaceRoot}
+          url={url}
+          viewport={viewport}
+          onNavigate={(next) => void navigateToResolvedUrl(next)}
+          onViewport={(setting) =>
+            void commitBrowserViewportChange({ threadRef, tabId, runtimeTabId }, setting).catch(
+              () => undefined,
+            )
+          }
+        />
+      ) : null}
 
       <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && isServerTab ? (

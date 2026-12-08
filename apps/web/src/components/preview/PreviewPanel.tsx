@@ -22,6 +22,8 @@ interface Props {
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
   ) => void;
+  /** The thread's working folder; enables the Design Studio bar on its design screens. */
+  workspaceRoot?: string | undefined;
 }
 
 export function PreviewPanel({
@@ -31,6 +33,7 @@ export function PreviewPanel({
   configuredUrls,
   visible,
   onSendAnnotation,
+  workspaceRoot,
 }: Props) {
   const available = usePreviewAvailable(threadRef.environmentId);
   const gt = useGT();
@@ -57,6 +60,7 @@ export function PreviewPanel({
         configuredUrls={configuredUrls}
         visible={visible}
         {...(onSendAnnotation ? { onSendAnnotation } : {})}
+        workspaceRoot={workspaceRoot}
       />
     </PreviewPanelShell>
   );

@@ -260,6 +260,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.terminalClear]: "terminal",
   [WS_METHODS.terminalClose]: "terminal",
   [WS_METHODS.subscribeTerminalMetadata]: "terminal",
+  [WS_METHODS.designStudioSubscribe]: "preview",
+  [WS_METHODS.designStudioInit]: "preview",
   [WS_METHODS.previewOpen]: "preview",
   [WS_METHODS.previewResize]: "preview",
   [WS_METHODS.previewAdjust]: "preview",

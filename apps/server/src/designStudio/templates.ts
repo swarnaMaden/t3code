@@ -1,0 +1,217 @@
+/**
+ * Files `design init` writes into a project. The bridge is ours and is refreshed on every init;
+ * the guide and the example are written only when missing, so a team can edit them.
+ */
+
+/** Runtime every screen loads as a classic script in <head>. Keep its contract stable. */
+export const STUDIO_BRIDGE_JS = String.raw`/* studio-bridge: written by T3 Code's Design Studio. Refreshed by "design init"; do not edit.
+ *
+ * Screen contract (stable):
+ *   reads   data-go, data-screen, data-states, data-bind, named form controls
+ *   reads   ?state= ?variant= ?theme=  ->  data-state / data-variant / data-theme on <html>
+ *   exposes window.studio.{go, data, screen, set} and the "studio:state" event
+ * Live reload: when served by the studio, a CSS change swaps stylesheets in place and a change
+ * to the open screen reloads it, keeping scroll.
+ */
+(function () {
+  var html = document.documentElement;
+  var params = new URLSearchParams(location.search);
+  var DIMS = ["state", "variant", "theme"];
+  DIMS.forEach(function (d) {
+    var v = params.get(d);
+    if (v) html.dataset[d] = v;
+  });
+  if (html.dataset.state === undefined) html.dataset.state = "ready";
+  // In a static journey the variant IS the file: detail--dense.html -> data-variant="dense".
+  var fileName = (location.pathname.split("/").pop() || "").replace(/\.html$/, "");
+  var fileVariant = fileName.split("--")[1];
+  if (fileVariant && !html.dataset.variant) html.dataset.variant = fileVariant;
+
+  var BAG = "studio.data";
+  function readBag() {
+    try { return JSON.parse(sessionStorage.getItem(BAG) || "{}"); } catch (e) { return {}; }
+  }
+  function writeBag(bag) {
+    try { sessionStorage.setItem(BAG, JSON.stringify(bag)); } catch (e) {}
+  }
+
+  // "detail", "detail?state=error", "detail?variant=dense", "../other/entry" -> URL.
+  // A named variant picks the variant file. The theme always rides along.
+  function resolve(target) {
+    var parts = target.split("?");
+    var next = new URLSearchParams(parts[1] || "");
+    var variant = next.get("variant");
+    var base = parts[0].replace(/\.html$/, "");
+    var url = new URL(base + (variant ? "--" + variant : "") + ".html", location.href);
+    if (html.dataset.theme && !next.has("theme")) next.set("theme", html.dataset.theme);
+    url.search = next.toString();
+    return url.href;
+  }
+
+  function go(target) {
+    if (target === "back") return history.back();
+    if (target.charAt(0) === "#") {
+      var dialog = document.getElementById(target.slice(1));
+      if (dialog instanceof HTMLDialogElement) dialog.showModal();
+      return;
+    }
+    location.assign(resolve(target));
+  }
+
+  document.addEventListener("click", function (e) {
+    var el = e.target instanceof Element ? e.target.closest("[data-go]") : null;
+    if (!el || el.tagName === "FORM") return;
+    e.preventDefault();
+    go(el.getAttribute("data-go"));
+  });
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (!(form instanceof HTMLFormElement) || !form.dataset.go) return;
+    e.preventDefault();
+    go(form.dataset.go);
+  });
+
+  // Session bag: named controls persist across screens; data-bind reads them back.
+  // Passwords and names starting with "_" are never stored.
+  document.addEventListener("input", function (e) {
+    var c = e.target;
+    if (!(c instanceof HTMLInputElement || c instanceof HTMLSelectElement || c instanceof HTMLTextAreaElement)) return;
+    if (!c.name || c.name.charAt(0) === "_" || c.type === "password") return;
+    var bag = readBag();
+    bag[c.name] = c.value;
+    writeBag(bag);
+  });
+
+  var SCROLL = "studio.scroll";
+  document.addEventListener("DOMContentLoaded", function () {
+    var bag = readBag();
+    document.querySelectorAll("[data-bind]").forEach(function (el) {
+      var v = bag[el.getAttribute("data-bind")];
+      if (v) el.textContent = v;
+    });
+    document.querySelectorAll("input[name], select[name], textarea[name]").forEach(function (c) {
+      if (bag[c.name] !== undefined && c.type !== "password") c.value = bag[c.name];
+    });
+    var y = sessionStorage.getItem(SCROLL);
+    if (y) { sessionStorage.removeItem(SCROLL); scrollTo(0, Number(y)); }
+  });
+
+  if (location.protocol.indexOf("http") === 0 && "EventSource" in window) {
+    var events = new EventSource("/__studio/events");
+    events.onmessage = function (m) {
+      var change = JSON.parse(m.data);
+      if (change.kind === "css") {
+        document.querySelectorAll('link[rel="stylesheet"]').forEach(function (link) {
+          var u = new URL(link.href);
+          u.searchParams.set("v", Date.now().toString(36));
+          link.href = u.href;
+        });
+      } else if (change.kind === "page" && change.path === location.pathname) {
+        sessionStorage.setItem(SCROLL, String(scrollY));
+        location.reload();
+      }
+    };
+  }
+
+  window.studio = {
+    go: go,
+    get data() { return readBag(); },
+    get screen() {
+      var root = document.querySelector("[data-screen]");
+      return root ? root.getAttribute("data-screen") : null;
+    },
+    set: function (dim, value) {
+      if (DIMS.indexOf(dim) === -1) return;
+      if (value) html.dataset[dim] = value; else delete html.dataset[dim];
+      dispatchEvent(new CustomEvent("studio:state", { detail: { dim: dim, value: value } }));
+    },
+  };
+})();
+`;
+
+/** Read by agents working in design/. Short on purpose: it is loaded into context. */
+export const DESIGN_AGENTS_MD = `# Design prototypes
+
+This folder holds clickable HTML prototypes, shown live in T3 Code's Design Studio.
+
+## Layout
+
+- \`design/journeys/<journey>/journey.json\`: \`{ "title", "entry", "screens": { "<id>": { "title" } } }\`
+- \`design/journeys/<journey>/<id>.html\`: one screen. \`<id>--<variant>.html\` is a variant of it.
+- Shared CSS lives in \`design/\` (for example \`design/styles.css\`); link it with a relative path.
+
+## Every screen
+
+- Load the runtime first in \`<head>\`, as a classic script: \`<script src="../../studio-bridge.js"></script>\`.
+- Wrap the screen in one root: \`<main data-screen="<id>" data-states="ready empty error">\`.
+- Link screens with \`data-go\`, always a string literal: \`data-go="detail"\`,
+  \`data-go="detail?state=error"\`, \`data-go="detail?variant=dense"\`, \`data-go="back"\`,
+  \`data-go="#dialog-id"\` (opens a \`<dialog>\`).
+- Style states and themes from \`<html>\`: \`html[data-state="empty"] …\`, \`html[data-theme="dark"] …\`.
+- A named form control is remembered across screens; \`<span data-bind="name">\` shows it.
+- No build step, no frameworks, no network calls. Never edit \`studio-bridge.js\`.
+
+## Feedback from the preview
+
+A preview URL path is the file's path in the project:
+\`http://localhost:<port>/design/journeys/x/list.html\` is \`design/journeys/x/list.html\`.
+Edit that file; the open preview reloads by itself. Look at the result before you finish.
+`;
+
+export const EXAMPLE_JOURNEY_JSON = `{
+  "title": "Example",
+  "entry": "start",
+  "screens": {
+    "start": { "title": "Start" },
+    "done": { "title": "Done" }
+  }
+}
+`;
+
+const exampleScreen = (id: string, title: string, body: string) => `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${title} · example</title>
+    <script src="../../studio-bridge.js"></script>
+    <link rel="stylesheet" href="../../styles.css" />
+  </head>
+  <body>
+    <main data-screen="${id}" data-states="ready empty">
+${body}
+    </main>
+  </body>
+</html>
+`;
+
+export const EXAMPLE_START_HTML = exampleScreen(
+  "start",
+  "Start",
+  `      <h1>Welcome</h1>
+      <label for="name">Your name</label>
+      <input id="name" name="name" placeholder="Bijen" />
+      <p data-when="empty">Nothing here yet.</p>
+      <button data-go="done" type="button">Continue</button>`,
+);
+
+export const EXAMPLE_DONE_HTML = exampleScreen(
+  "done",
+  "Done",
+  `      <h1>Thanks, <span data-bind="name">friend</span>.</h1>
+      <button data-go="back" type="button">Back</button>`,
+);
+
+export const EXAMPLE_STYLES_CSS = `:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+html[data-theme="light"] { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+body { margin: 0; }
+main { display: grid; gap: 12px; max-width: 480px; margin: 48px auto; padding: 0 16px; }
+input, button { font: inherit; padding: 10px 14px; border-radius: 8px; }
+button { cursor: pointer; }
+[data-when] { display: none; }
+html[data-state="empty"] [data-when~="empty"], html[data-state="ready"] [data-when~="ready"] { display: block; }
+`;
+
+/** Claude Code reads nested CLAUDE.md files, not AGENTS.md; this imports the same guide. */
+export const DESIGN_CLAUDE_MD = "@AGENTS.md\n";

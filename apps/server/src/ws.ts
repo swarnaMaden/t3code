@@ -250,6 +250,7 @@ import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import { remoteSshDeviceHosts } from "./device/localSshDeviceHost.ts";
 import * as PreviewManager from "./preview/Manager.ts";
+import * as DesignStudio from "./designStudio/DesignStudio.ts";
 import { issueAssetUrl } from "./assets/AssetAccess.ts";
 import {
   attachmentRelativePath,
@@ -2105,6 +2106,7 @@ export const layerWsRpc = (
         threadManagement.getThreadShell,
       );
       const previewManager = yield* PreviewManager.PreviewManager;
+      const designStudio = yield* DesignStudio.DesignStudio;
       const portDiscovery = yield* PortScanner.PortDiscovery;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -4328,6 +4330,8 @@ export const layerWsRpc = (
               (unsubscribe) => Effect.sync(unsubscribe),
             ),
           ),
+        [WS_METHODS.designStudioSubscribe]: (input) => designStudio.changes(input),
+        [WS_METHODS.designStudioInit]: (input) => designStudio.init(input),
         [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),

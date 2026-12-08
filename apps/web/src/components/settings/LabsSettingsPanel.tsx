@@ -45,6 +45,7 @@ export function LabsSettingsPanel() {
         <LinkedEnvironmentsRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
+        <DesignStudioRow />
         <PromptSuggestionsRow />
         <McpGatewayRow />
         <SimlockHostsRow />
@@ -245,6 +246,29 @@ function WorkflowsRow() {
           checked={settings.workflowsEnabled}
           onCheckedChange={(checked) => updateSettings({ workflowsEnabled: Boolean(checked) })}
           aria-label={gt`Workflows`}
+        />
+      }
+    />
+  );
+}
+
+function DesignStudioRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("design-studio-beta")}
+      settingKeys={["designStudioEnabled"]}
+      description={gt`Work on clickable HTML prototypes in a project's design folder with the agent. Open Design Studio from the command palette; screens reload as they change, and in the desktop app you can pick elements to comment on.`}
+      control={
+        <ScopedSwitch
+          settingKeys={["designStudioEnabled"]}
+          checked={settings.designStudioEnabled}
+          onCheckedChange={(checked) => updateSettings({ designStudioEnabled: Boolean(checked) })}
+          aria-label={gt`Design Studio`}
         />
       }
     />

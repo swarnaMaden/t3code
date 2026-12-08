@@ -372,6 +372,7 @@ import {
   PreviewAdjustInput,
   PreviewSessionSnapshot,
 } from "./preview.ts";
+import { DesignStudioError, DesignStudioInput, DesignStudioState } from "./designStudio.ts";
 import {
   DeviceActionInput,
   DeviceCloseInput,
@@ -601,6 +602,8 @@ export const WS_METHODS = {
   terminalClose: "terminal.close",
 
   previewOpen: "preview.open",
+  designStudioSubscribe: "designStudio.subscribe",
+  designStudioInit: "designStudio.init",
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
   previewClose: "preview.close",
@@ -2161,6 +2164,21 @@ const WsTerminalCloseRpc = Rpc.make(WS_METHODS.terminalClose, {
   error: Schema.Union([TerminalError, EnvironmentAuthorizationError]),
 });
 
+// Streams the project's design/ folder: first value on subscribe, then one per change.
+const WsDesignStudioSubscribeRpc = Rpc.make(WS_METHODS.designStudioSubscribe, {
+  payload: DesignStudioInput,
+  success: DesignStudioState,
+  error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+// Writes the studio runtime and agent skill into the project; safe to run again.
+const WsDesignStudioInitRpc = Rpc.make(WS_METHODS.designStudioInit, {
+  payload: DesignStudioInput,
+  success: DesignStudioState,
+  error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2913,6 +2931,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsTerminalCloseRpc,
   WsSubscribeTerminalMetadataRpc,
   WsPreviewOpenRpc,
+  WsDesignStudioSubscribeRpc,
+  WsDesignStudioInitRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
   WsPreviewCloseRpc,

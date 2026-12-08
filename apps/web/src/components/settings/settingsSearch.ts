@@ -629,6 +629,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
   },
   {
+    id: "design-studio-beta",
+    title: msg("Design Studio"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("beta design prototype mockup screens html preview designer figma")],
+  },
+  {
     id: "prompt-suggestions-beta",
     title: msg("Suggest next prompt"),
     to: "/settings/labs",

@@ -114,6 +114,7 @@ export function RightPanelSurfaceContent(props: {
             configuredUrls={getConfiguredPreviewUrls(props.previewScripts)}
             visible={visible}
             onSendAnnotation={props.onSendAnnotation}
+            workspaceRoot={props.files.workspaceRoot}
           />
         </Suspense>
       );

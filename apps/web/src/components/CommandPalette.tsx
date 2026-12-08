@@ -87,6 +87,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  PenToolIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
@@ -134,6 +135,7 @@ import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
+import { useOpenDesignStudio } from "./preview/useOpenDesignStudio";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
@@ -859,6 +861,7 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const { projectByKey } = useProjectLookups();
+  const openDesignStudio = useOpenDesignStudio();
 
   const activeThreadKey = activeThread
     ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
@@ -1586,6 +1589,28 @@ function OpenCommandPaletteDialog(props: {
       shortcutCommand: "chat.find",
       run: async () => {
         openThreadFind(activeThreadKey);
+      },
+    });
+  }
+
+  const designStudioOn =
+    environments.find((environment) => environment.environmentId === activeThread?.environmentId)
+      ?.serverConfig?.settings.designStudioEnabled === true;
+  const designStudioProject = activeThread
+    ? projectByKey.get(`${activeThread.environmentId}:${activeThread.projectId}`)
+    : undefined;
+  // Any preview can show the studio; picking elements to comment on still needs the desktop app.
+  if (activeThread && designStudioOn && designStudioProject) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    const cwd = activeThread.worktreePath ?? designStudioProject.workspaceRoot;
+    actionItems.push({
+      kind: "action",
+      value: "open-design-studio",
+      title: gt`Open Design Studio`,
+      searchTerms: ["design", "prototype", "studio", "mockup", "screens"],
+      icon: <PenToolIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await openDesignStudio(threadRef, cwd);
       },
     });
   }
