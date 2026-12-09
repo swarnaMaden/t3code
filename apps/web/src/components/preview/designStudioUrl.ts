@@ -108,6 +108,10 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
   return search ? `${base}?${search}` : base;
 };
 
+/** Text edit needs the studio's site (it annotates and saves `design/` HTML), so app routes can't. */
+export const canEditText = (studio: DesignStudioState, screen: DesignScreen) =>
+  screen.url.startsWith(`${studio.origin}/`);
+
 /** The URL for a screen; the bridge reads `state` and `theme`, the site reads `edit`. */
 export function designScreenUrl(target: {
   readonly screen: DesignScreen;

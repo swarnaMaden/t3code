@@ -38,6 +38,7 @@ import {
   type DesignTheme,
   designBoardUrl,
   designEntryUrl,
+  canEditText,
   designScreenUrl,
   findScreen,
   locateDesignUrl,
@@ -100,11 +101,17 @@ export function DesignStudioBar(props: {
   const canCompare =
     current !== null && (current.screen.variants.length > 0 || current.screen.states.length > 1);
 
-  // Edit mode stays on while moving between screens.
+  // Edit mode stays on while moving between screens that support it.
   const edit = location.view === "screen" && location.edit;
   const openScreen = (ref: DesignScreenRef) =>
     props.onNavigate(
-      designScreenUrl({ screen: ref.screen, variant: null, state: null, theme, edit }),
+      designScreenUrl({
+        screen: ref.screen,
+        variant: null,
+        state: null,
+        theme,
+        edit: edit && canEditText(studio, ref.screen),
+      }),
     );
   const openBoard = (next: {
     readonly compare: DesignScreenRef | null;
@@ -259,7 +266,7 @@ export function DesignStudioBar(props: {
       ) : null}
 
       <div className="ms-auto flex shrink-0 items-center gap-1.5">
-        {location.view === "screen" ? (
+        {location.view === "screen" && canEditText(studio, location.screen) ? (
           <ToggleButton
             size="compact"
             variant="ghost"

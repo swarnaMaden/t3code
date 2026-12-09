@@ -2,6 +2,7 @@ import type { DesignStudioState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  canEditText,
   designBoardUrl,
   designEntryUrl,
   designScreenUrl,
@@ -69,6 +70,7 @@ describe("designStudioUrl", () => {
     if (location?.view !== "screen") throw new Error("expected a screen");
     expect(location.screen.id).toBe("cart");
     expect(designScreenUrl(location)).toBe(url);
+    expect(canEditText(studio, location.screen)).toBe(true);
   });
 
   it("locates a screen of the project's app by its route, on the app's origin", () => {
@@ -78,6 +80,7 @@ describe("designStudioUrl", () => {
     expect(location.screen.id).toBe("overview");
     expect(location).toMatchObject({ variant: null, state: "empty" });
     expect(designScreenUrl(location)).toBe(url);
+    expect(canEditText(studio, location.screen)).toBe(false);
   });
 
   it("locates the board and a comparison, and round-trips them", () => {
