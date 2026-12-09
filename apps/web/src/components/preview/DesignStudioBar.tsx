@@ -104,16 +104,16 @@ export function DesignStudioBar(props: {
   const edit = location.view === "screen" && location.edit;
   const openScreen = (ref: DesignScreenRef) =>
     props.onNavigate(
-      designScreenUrl(studio, { screen: ref.screen, variant: null, state: null, theme, edit }),
+      designScreenUrl({ screen: ref.screen, variant: null, state: null, theme, edit }),
     );
   const openBoard = (next: {
     readonly compare: DesignScreenRef | null;
     readonly theme?: DesignTheme;
     readonly frame?: DesignFrame;
   }) => props.onNavigate(designBoardUrl(studio, { theme, frame, ...next }));
-  const goScreen = (next: Partial<Parameters<typeof designScreenUrl>[1]>) => {
+  const goScreen = (next: Partial<Parameters<typeof designScreenUrl>[0]>) => {
     if (location.view === "screen") {
-      props.onNavigate(designScreenUrl(studio, { ...location, ...next }));
+      props.onNavigate(designScreenUrl({ ...location, ...next }));
     }
   };
 

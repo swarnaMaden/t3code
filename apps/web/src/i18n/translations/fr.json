@@ -17663,7 +17663,7 @@
   "1c1929d5704758d3": "Environnements associés",
   "612cd1682e2c6ea7": "Exécutez des workflows en plusieurs étapes à partir des fichiers du dossier workflows du répertoire T3 de ce serveur. Ouvrez-les depuis la palette de commandes. Tant que c'est désactivé, rien dans ce dossier ne s'exécute ; les exécutions attendent sa réactivation.",
   "b43641ed4dc3539a": "Workflows",
-  "e9df8ccaf09213bd": "Travaillez avec l’agent sur des prototypes HTML cliquables dans le dossier design d’un projet. Ouvrez Design Studio depuis la palette de commandes ; les écrans se rechargent quand ils changent et, dans l’app de bureau, vous pouvez sélectionner des éléments pour les commenter.",
+  "c979462013405959": "Travaillez avec l’agent sur des prototypes cliquables : écrans HTML dans le dossier design d’un projet, ou pages de l’app listées dans design/design.json. Ouvrez Design Studio depuis la palette de commandes ; les écrans se rechargent quand ils changent et, dans l’app de bureau, vous pouvez sélectionner des éléments pour les commenter.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "Nombre d’exécutions ignorées que chaque workflow conserve dans son historique. Les exécutions ignorées plus anciennes sont supprimées ; celles qui ont fait quelque chose sont toujours conservées.",
   "a8db80235fa5f820": "Rétablir la valeur par défaut des exécutions ignorées conservées",

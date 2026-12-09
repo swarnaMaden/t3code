@@ -17487,7 +17487,7 @@
   "1c1929d5704758d3": "Länkade miljöer",
   "612cd1682e2c6ea7": "Kör arbetsflöden i flera steg från filer i mappen workflows i serverns T3-hemkatalog. Öppna dem från kommandopaletten. När det är av körs inget i mappen; körningar väntar tills det slås på igen.",
   "b43641ed4dc3539a": "Arbetsflöden",
-  "e9df8ccaf09213bd": "Arbeta med agenten på klickbara HTML-prototyper i ett projekts design-mapp. Öppna Design Studio från kommandopaletten; skärmar laddas om när de ändras, och i skrivbordsappen kan du välja element att kommentera.",
+  "c979462013405959": "Arbeta med agenten på klickbara prototyper: HTML-skärmar i ett projekts design-mapp eller appsidor som listas i design/design.json. Öppna Design Studio från kommandopaletten; skärmar laddas om när de ändras, och i skrivbordsappen kan du välja element att kommentera.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "Hur många överhoppade körningar varje arbetsflöde behåller i sin historik. Äldre överhoppade körningar tas bort; körningar som gjorde något behålls alltid.",
   "a8db80235fa5f820": "Återställ antal sparade överhoppade körningar till standard",

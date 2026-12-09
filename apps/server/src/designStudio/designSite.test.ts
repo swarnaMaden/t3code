@@ -61,6 +61,7 @@ it.effect("serves the board and the journeys it lists, without the project path"
             id: "start",
             title: null,
             file: "design/journeys/a/start.html",
+            url: `${site.origin}/design/journeys/a/start.html`,
             variants: [],
             states: [],
           },

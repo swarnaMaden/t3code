@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - recursive fs.watch reports the changed file's path, which live reload needs.
+// @effect-diagnostics globalFetchInEffect:off - probes whether a local dev server answers; any response counts.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -13,18 +14,23 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import { DESIGN_CONFIG_FILE, type DesignConfig, parseDesignConfig } from "./designConfig.ts";
 import { classifyChange, designSite, isServedFile } from "./designSite.ts";
 import { scanJourney } from "./scanJourney.ts";
 import * as Templates from "./templates.ts";
@@ -40,7 +46,11 @@ export class DesignStudio extends Context.Service<
     readonly changes: (
       input: DesignStudioInput,
     ) => Stream.Stream<DesignStudioState, DesignStudioError>;
-    /** Writes the runtime (always) and the guide and example (when missing). */
+    /**
+     * Writes the runtime (unless another studio's is there) and, in a project without
+     * design.json, the guide and example when missing. Then starts the app preview design.json
+     * declares, if nothing answers on its origin yet.
+     */
     readonly init: (
       input: DesignStudioInput,
     ) => Effect.Effect<DesignStudioState, DesignStudioError>;
@@ -56,6 +66,7 @@ interface Site {
   readonly origin: string;
   readonly refresh: Effect.Effect<DesignStudioState>;
   readonly ensureWatching: Effect.Effect<void>;
+  readonly ensurePreview: Effect.Effect<void, DesignStudioError>;
   readonly updates: PubSub.PubSub<Published>;
   readonly published: Ref.Ref<Published>;
 }
@@ -63,10 +74,28 @@ interface Site {
 const failure = (cwd: string, message: string) => (cause: unknown) =>
   new DesignStudioError({ cwd, message, cause });
 
+/** First line of the runtime this studio writes; another studio's runtime is left alone. */
+const OWN_BRIDGE_MARKER = Templates.STUDIO_BRIDGE_JS.slice(
+  0,
+  Templates.STUDIO_BRIDGE_JS.indexOf("\n"),
+);
+const PREVIEW_START_TIMEOUT = Duration.seconds(90);
+const PREVIEW_OUTPUT_LINES = 20;
+
+const answers = (origin: string) =>
+  Effect.tryPromise({
+    try: () => fetch(origin, { signal: AbortSignal.timeout(1500) }),
+    catch: () => "no answer",
+  }).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const settings = yield* ServerSettings.ServerSettingsService;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
   // Sites live as long as the server; each holds one loopback port and one watcher.
   const sitesScope = yield* Scope.make("sequential");
@@ -92,30 +121,57 @@ const make = Effect.gen(function* () {
       );
   });
 
-  const readJourneys = Effect.fn("DesignStudio.readJourneys")(function* (cwd: string) {
-    const journeysDir = NodePath.join(cwd, DESIGN_STUDIO_FOLDER, "journeys");
-    const names = yield* fs.readDirectory(journeysDir).pipe(Effect.orElseSucceed(() => []));
+  const readConfig = (cwd: string) =>
+    fs.readFileString(NodePath.join(cwd, DESIGN_CONFIG_FILE)).pipe(
+      Effect.orElseSucceed(() => null),
+      Effect.map(parseDesignConfig),
+    );
+
+  const readJourneys = Effect.fn("DesignStudio.readJourneys")(function* (
+    cwd: string,
+    config: DesignConfig,
+    siteOrigin: string,
+  ) {
     const journeys: Array<DesignJourney> = [];
-    for (const name of names.toSorted()) {
-      if (name.startsWith(".")) continue;
-      const dir = NodePath.join(journeysDir, name);
-      const files = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => null));
-      if (files === null) continue;
-      const journeyJson = files.includes("journey.json")
-        ? yield* fs
-            .readFileString(NodePath.join(dir, "journey.json"))
-            .pipe(Effect.orElseSucceed(() => null))
-        : null;
-      const htmlByFile = new Map<string, string>();
-      for (const file of files) {
-        if (!file.endsWith(".html") || file.includes("--")) continue;
-        const html = yield* fs
-          .readFileString(NodePath.join(dir, file))
-          .pipe(Effect.orElseSucceed(() => ""));
-        htmlByFile.set(file, html);
+    for (const root of config.roots) {
+      const names = yield* fs
+        .readDirectory(NodePath.join(cwd, root.dir))
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const name of names.toSorted()) {
+        if (name.startsWith(".") || journeys.some((journey) => journey.name === name)) continue;
+        const dir = NodePath.join(cwd, root.dir, name);
+        const files = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => null));
+        if (files === null) continue;
+        const journeyJson = files.includes("journey.json")
+          ? yield* fs
+              .readFileString(NodePath.join(dir, "journey.json"))
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+        // Screens declare their states in source: base HTML screens, or an app journey's pages.
+        const sourceByFile = new Map<string, string>();
+        for (const file of files) {
+          const isScreenSource = root.served
+            ? file.endsWith(".html") && !file.includes("--")
+            : !file.startsWith(".") && !/\.(json|md)$/.test(file);
+          if (!isScreenSource) continue;
+          const source = yield* fs
+            .readFileString(NodePath.join(dir, file))
+            .pipe(Effect.orElseSucceed(() => ""));
+          sourceByFile.set(file, source);
+        }
+        const journey = scanJourney({
+          name,
+          dir: `${root.dir}/${name}`,
+          files,
+          journeyJson,
+          sourceByFile,
+          origins: {
+            site: root.served ? siteOrigin : null,
+            app: config.preview?.screenOrigin ?? null,
+          },
+        });
+        if (journey.screens.length > 0) journeys.push(journey);
       }
-      const journey = scanJourney({ name, files, journeyJson, htmlByFile });
-      if (journey.screens.length > 0) journeys.push(journey);
     }
     return journeys;
   });
@@ -124,25 +180,28 @@ const make = Effect.gen(function* () {
     const initialized = yield* fs
       .exists(NodePath.join(cwd, DESIGN_STUDIO_FOLDER, "studio-bridge.js"))
       .pipe(Effect.orElseSucceed(() => false));
-    const journeys = yield* readJourneys(cwd);
+    const journeys = yield* readJourneys(cwd, yield* readConfig(cwd), origin);
     return { cwd, initialized, origin, journeys } satisfies DesignStudioState;
   });
 
-  /** Recursive watch of design/: relative paths of changed files the site serves. */
-  const watchDesign = (cwd: string) =>
+  /** Recursive watch of a workspace-relative folder: relative paths of changed files the site serves. */
+  const watchFolder = (cwd: string, folder: string) =>
     Stream.callback<string, never>(
       (events) =>
         Effect.acquireRelease(
           Effect.sync(() => {
-            const designRoot = NodePath.join(cwd, DESIGN_STUDIO_FOLDER);
-            const watcher = NodeFS.watch(designRoot, { recursive: true }, (_event, filename) => {
-              if (filename === null) return;
-              const relativePath = NodePath.posix.join(
-                DESIGN_STUDIO_FOLDER,
-                filename.split(NodePath.sep).join("/"),
-              );
-              if (isServedFile(relativePath)) Queue.offerUnsafe(events, relativePath);
-            });
+            const watcher = NodeFS.watch(
+              NodePath.join(cwd, folder),
+              { recursive: true },
+              (_event, filename) => {
+                if (filename === null) return;
+                const relativePath = NodePath.posix.join(
+                  folder,
+                  filename.split(NodePath.sep).join("/"),
+                );
+                if (isServedFile(relativePath)) Queue.offerUnsafe(events, relativePath);
+              },
+            );
             watcher.on("error", () => Queue.endUnsafe(events));
             watcher.on("close", () => Queue.endUnsafe(events));
             return watcher;
@@ -151,6 +210,72 @@ const make = Effect.gen(function* () {
         ),
       { bufferSize: 256, strategy: "dropping" },
     );
+
+  /**
+   * Runs the app's preview command in its own scope under the sites scope, so it stops with the
+   * server (the spawner kills the whole process group). Waits until its origin answers; if it
+   * exits or never answers, stops it and fails with the end of its output.
+   */
+  const startPreview = Effect.fn("DesignStudio.startPreview")(function* (
+    cwd: string,
+    command: string,
+    origin: string,
+    slot: Ref.Ref<Scope.Closeable | null>,
+  ) {
+    const scope = yield* Scope.fork(sitesScope, "sequential");
+    const output = yield* Ref.make<ReadonlyArray<string>>([]);
+    const outcome = yield* Effect.gen(function* () {
+      const child = yield* spawner.spawn(
+        ChildProcess.make(command, [], {
+          cwd,
+          shell: true,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      );
+      yield* child.all.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.runForEach((line) =>
+          Ref.update(output, (lines) => [...lines.slice(1 - PREVIEW_OUTPUT_LINES), line]),
+        ),
+        Effect.ignore,
+        Effect.forkScoped,
+      );
+      const exited = yield* child.exitCode.pipe(
+        Effect.ignore,
+        Effect.andThen(Ref.set(slot, null)),
+        Effect.forkScoped,
+      );
+      const ready = Effect.gen(function* () {
+        while (!(yield* answers(origin))) yield* Effect.sleep(Duration.millis(250));
+        return "ready" as const;
+      });
+      return yield* Effect.raceFirst(
+        ready,
+        Fiber.join(exited).pipe(Effect.as("exited" as const)),
+      ).pipe(
+        Effect.timeoutOption(PREVIEW_START_TIMEOUT),
+        Effect.map(Option.getOrElse(() => "timeout" as const)),
+      );
+    }).pipe(
+      Scope.provide(scope),
+      Effect.orElseSucceed(() => "failed" as const),
+    );
+    if (outcome === "ready") return yield* Ref.set(slot, scope);
+    yield* Scope.close(scope, Exit.void);
+    const why = {
+      exited: "stopped before it answered",
+      timeout: `did not answer within ${Duration.toSeconds(PREVIEW_START_TIMEOUT)}s`,
+      failed: "could not start",
+    }[outcome];
+    const tail = (yield* Ref.get(output)).join("\n");
+    return yield* new DesignStudioError({
+      cwd,
+      message: `The app preview (${command}) ${why} at ${origin}.${tail ? `\n${tail}` : ""}`,
+    });
+  });
 
   const openSite = Effect.fn("DesignStudio.openSite")(function* (cwd: string) {
     const site = yield* designSite(cwd).pipe(Scope.provide(sitesScope));
@@ -180,7 +305,7 @@ const make = Effect.gen(function* () {
         .exists(NodePath.join(cwd, DESIGN_STUDIO_FOLDER))
         .pipe(Effect.orElseSucceed(() => false));
       if (!exists || (yield* Ref.getAndSet(watching, true))) return;
-      const changes = watchDesign(cwd).pipe(
+      const changes = watchFolder(cwd, DESIGN_STUDIO_FOLDER).pipe(
         // Editors write in bursts (truncate, then write): tell screens once per file per window.
         Stream.groupedWithin(256, Duration.millis(25)),
         Stream.map((paths) => [...new Set(paths)]),
@@ -195,14 +320,53 @@ const make = Effect.gen(function* () {
         ),
         Stream.debounce(Duration.millis(100)),
       );
-      yield* Stream.runForEach(changes, () => refresh).pipe(
-        Effect.ensuring(Ref.set(watching, false)),
-        Effect.forkIn(sitesScope),
+      // App journeys live outside design/; only their journey.json changes what is listed.
+      const config = yield* readConfig(cwd);
+      const appRoots = yield* Effect.filter(
+        config.roots.filter((root) => !root.dir.startsWith(`${DESIGN_STUDIO_FOLDER}/`)),
+        (root) => fs.exists(NodePath.join(cwd, root.dir)).pipe(Effect.orElseSucceed(() => false)),
       );
+      const appJourneyChanges = appRoots.map((root) =>
+        watchFolder(cwd, root.dir).pipe(
+          Stream.filter((path) => path.endsWith("/journey.json")),
+          Stream.map((path) => [path]),
+          Stream.debounce(Duration.millis(100)),
+        ),
+      );
+      yield* Stream.runForEach(
+        Stream.mergeAll([changes, ...appJourneyChanges], { concurrency: "unbounded" }),
+        () => refresh,
+      ).pipe(Effect.ensuring(Ref.set(watching, false)), Effect.forkIn(sitesScope));
     });
 
+    // The app preview this site started, while it runs. Serialized so two opens start one.
+    const previewLock = yield* Semaphore.make(1);
+    const previewProcess = yield* Ref.make<Scope.Closeable | null>(null);
+    const ensurePreview = previewLock.withPermits(1)(
+      Effect.gen(function* () {
+        const { preview } = yield* readConfig(cwd);
+        if (preview === null || (yield* answers(preview.origin))) return;
+        if (preview.command === null) {
+          return yield* new DesignStudioError({
+            cwd,
+            message: `Nothing answers at ${preview.origin}. Start the app's preview server, then open Design Studio again.`,
+          });
+        }
+        const running = yield* Ref.get(previewProcess);
+        if (running !== null) yield* Scope.close(running, Exit.void);
+        yield* startPreview(cwd, preview.command, preview.origin, previewProcess);
+      }),
+    );
+
     yield* ensureWatching;
-    return { origin: site.origin, refresh, ensureWatching, updates, published } satisfies Site;
+    return {
+      origin: site.origin,
+      refresh,
+      ensureWatching,
+      ensurePreview,
+      updates,
+      published,
+    } satisfies Site;
   });
 
   const siteFor = (cwd: string) =>
@@ -259,34 +423,45 @@ const make = Effect.gen(function* () {
   const init: DesignStudio["Service"]["init"] = Effect.fn("DesignStudio.init")(function* (input) {
     yield* guard(input.cwd);
     const { cwd } = input;
-    const hasJourneys = (yield* readJourneys(cwd)).length > 0;
-    yield* writeFile(cwd, "design/studio-bridge.js", Templates.STUDIO_BRIDGE_JS, true);
-    yield* writeFile(cwd, "design/AGENTS.md", Templates.DESIGN_AGENTS_MD, false);
-    yield* writeFile(cwd, "design/CLAUDE.md", Templates.DESIGN_CLAUDE_MD, false);
-    if (!hasJourneys) {
-      yield* writeFile(cwd, "design/styles.css", Templates.EXAMPLE_STYLES_CSS, false);
-      yield* writeFile(
-        cwd,
-        "design/journeys/example/journey.json",
-        Templates.EXAMPLE_JOURNEY_JSON,
-        false,
-      );
-      yield* writeFile(
-        cwd,
-        "design/journeys/example/start.html",
-        Templates.EXAMPLE_START_HTML,
-        false,
-      );
-      yield* writeFile(
-        cwd,
-        "design/journeys/example/done.html",
-        Templates.EXAMPLE_DONE_HTML,
-        false,
-      );
-    }
+    const config = yield* readConfig(cwd);
     const site = yield* siteFor(cwd);
+    const bridge = yield* fs
+      .readFileString(NodePath.join(cwd, "design/studio-bridge.js"))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (bridge === null || bridge.startsWith(OWN_BRIDGE_MARKER)) {
+      yield* writeFile(cwd, "design/studio-bridge.js", Templates.STUDIO_BRIDGE_JS, true);
+    }
+    // A project with design.json follows its own design guide; ours would contradict it.
+    if (!config.declared) {
+      const hasJourneys = (yield* readJourneys(cwd, config, site.origin)).length > 0;
+      yield* writeFile(cwd, "design/AGENTS.md", Templates.DESIGN_AGENTS_MD, false);
+      yield* writeFile(cwd, "design/CLAUDE.md", Templates.DESIGN_CLAUDE_MD, false);
+      if (!hasJourneys) {
+        yield* writeFile(cwd, "design/styles.css", Templates.EXAMPLE_STYLES_CSS, false);
+        yield* writeFile(
+          cwd,
+          "design/journeys/example/journey.json",
+          Templates.EXAMPLE_JOURNEY_JSON,
+          false,
+        );
+        yield* writeFile(
+          cwd,
+          "design/journeys/example/start.html",
+          Templates.EXAMPLE_START_HTML,
+          false,
+        );
+        yield* writeFile(
+          cwd,
+          "design/journeys/example/done.html",
+          Templates.EXAMPLE_DONE_HTML,
+          false,
+        );
+      }
+    }
     yield* site.ensureWatching;
-    return yield* site.refresh;
+    const state = yield* site.refresh;
+    yield* site.ensurePreview;
+    return state;
   });
 
   return DesignStudio.of({ state, changes, init });

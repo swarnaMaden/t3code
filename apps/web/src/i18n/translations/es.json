@@ -17571,7 +17571,7 @@
   "1c1929d5704758d3": "Entornos vinculados",
   "612cd1682e2c6ea7": "Ejecuta flujos de trabajo de varios pasos a partir de archivos en la carpeta workflows del directorio T3 de este servidor. Ábrelos desde la paleta de comandos. Mientras está desactivado, no se ejecuta nada de esa carpeta; las ejecuciones esperan hasta que se vuelva a activar.",
   "b43641ed4dc3539a": "Flujos de trabajo",
-  "e9df8ccaf09213bd": "Trabaja con el agente en prototipos HTML interactivos en la carpeta design de un proyecto. Abre Design Studio desde la paleta de comandos; las pantallas se recargan al cambiar y, en la app de escritorio, puedes seleccionar elementos para comentarlos.",
+  "c979462013405959": "Trabaja con el agente en prototipos interactivos: pantallas HTML en la carpeta design de un proyecto o páginas de la app indicadas en design/design.json. Abre Design Studio desde la paleta de comandos; las pantallas se recargan al cambiar y, en la app de escritorio, puedes seleccionar elementos para comentarlos.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "Cuántas ejecuciones omitidas conserva cada flujo de trabajo en su historial. Las ejecuciones omitidas más antiguas se eliminan; las que hicieron algo se conservan siempre.",
   "a8db80235fa5f820": "Restablecer las ejecuciones omitidas conservadas al valor predeterminado",

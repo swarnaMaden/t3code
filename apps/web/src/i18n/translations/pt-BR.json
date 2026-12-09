@@ -17614,7 +17614,7 @@
   "1c1929d5704758d3": "Ambientes vinculados",
   "612cd1682e2c6ea7": "Execute workflows de várias etapas a partir de arquivos na pasta workflows da pasta T3 deste servidor. Abra-os pela paleta de comandos. Enquanto estiver desativado, nada dessa pasta é executado; as execuções aguardam até que seja ativado novamente.",
   "b43641ed4dc3539a": "Workflows",
-  "e9df8ccaf09213bd": "Trabalhe com o agente em protótipos HTML clicáveis na pasta design de um projeto. Abra o Design Studio pela paleta de comandos; as telas recarregam quando mudam e, no app para desktop, você pode selecionar elementos para comentar.",
+  "c979462013405959": "Trabalhe com o agente em protótipos clicáveis: telas HTML na pasta design de um projeto ou páginas do app listadas em design/design.json. Abra o Design Studio pela paleta de comandos; as telas recarregam quando mudam e, no app para desktop, você pode selecionar elementos para comentar.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "Quantas execuções ignoradas cada workflow mantém no histórico. Execuções ignoradas mais antigas são excluídas; execuções que fizeram algo são sempre mantidas.",
   "a8db80235fa5f820": "Redefinir execuções ignoradas mantidas para o padrão",

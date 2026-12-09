@@ -1593,16 +1593,21 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  // A new-thread draft already has its project and thread id, so the studio can open there too.
+  const designStudioThread = activeThread
+    ? { ...activeThread, threadId: activeThread.id }
+    : activeDraftThread;
   const designStudioOn =
-    environments.find((environment) => environment.environmentId === activeThread?.environmentId)
-      ?.serverConfig?.settings.designStudioEnabled === true;
-  const designStudioProject = activeThread
-    ? projectByKey.get(`${activeThread.environmentId}:${activeThread.projectId}`)
+    environments.find(
+      (environment) => environment.environmentId === designStudioThread?.environmentId,
+    )?.serverConfig?.settings.designStudioEnabled === true;
+  const designStudioProject = designStudioThread
+    ? projectByKey.get(`${designStudioThread.environmentId}:${designStudioThread.projectId}`)
     : undefined;
   // Any preview can show the studio; picking elements to comment on still needs the desktop app.
-  if (activeThread && designStudioOn && designStudioProject) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    const cwd = activeThread.worktreePath ?? designStudioProject.workspaceRoot;
+  if (designStudioThread && designStudioOn && designStudioProject) {
+    const threadRef = scopeThreadRef(designStudioThread.environmentId, designStudioThread.threadId);
+    const cwd = designStudioThread.worktreePath ?? designStudioProject.workspaceRoot;
     actionItems.push({
       kind: "action",
       value: "open-design-studio",

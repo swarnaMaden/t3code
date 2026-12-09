@@ -17663,7 +17663,7 @@
   "1c1929d5704758d3": "Verknüpfte Umgebungen",
   "612cd1682e2c6ea7": "Führe mehrstufige Workflows aus Dateien im Ordner workflows des T3-Home dieses Servers aus. Öffne sie über die Befehlspalette. Solange es aus ist, läuft nichts aus diesem Ordner; Läufe warten, bis es wieder an ist.",
   "b43641ed4dc3539a": "Workflows",
-  "e9df8ccaf09213bd": "Arbeite mit dem Agenten an klickbaren HTML-Prototypen im design-Ordner eines Projekts. Öffne Design Studio über die Befehlspalette; Bildschirme laden bei Änderungen neu, und in der Desktop-App kannst du Elemente auswählen, um sie zu kommentieren.",
+  "c979462013405959": "Arbeite mit dem Agenten an klickbaren Prototypen: HTML-Bildschirme im design-Ordner eines Projekts oder App-Seiten, die in design/design.json aufgeführt sind. Öffne Design Studio über die Befehlspalette; Bildschirme laden bei Änderungen neu, und in der Desktop-App kannst du Elemente auswählen, um sie zu kommentieren.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "Wie viele übersprungene Läufe jeder Workflow in seinem Verlauf behält. Ältere übersprungene Läufe werden gelöscht; Läufe, die etwas getan haben, bleiben immer erhalten.",
   "a8db80235fa5f820": "Behaltene übersprungene Läufe auf Standard zurücksetzen",

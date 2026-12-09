@@ -19000,7 +19000,7 @@
   "1c1929d5704758d3": "Powiązane środowiska",
   "612cd1682e2c6ea7": "Uruchamiaj wieloetapowe przepływy pracy z plików w folderze workflows w katalogu domowym T3 tego serwera. Otwieraj je z palety poleceń. Gdy wyłączone, nic w tym folderze się nie uruchamia; uruchomienia czekają, aż zostanie włączone ponownie.",
   "b43641ed4dc3539a": "Przepływy pracy",
-  "e9df8ccaf09213bd": "Pracuj z agentem nad klikalnymi prototypami HTML w folderze design projektu. Otwórz Design Studio z palety poleceń; ekrany przeładowują się po zmianie, a w aplikacji desktopowej możesz wskazywać elementy, aby je skomentować.",
+  "c979462013405959": "Pracuj z agentem nad klikalnymi prototypami: ekranami HTML w folderze design projektu lub stronami aplikacji wymienionymi w design/design.json. Otwórz Design Studio z palety poleceń; ekrany przeładowują się po zmianie, a w aplikacji desktopowej możesz wskazywać elementy, aby je skomentować.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "Ile pominiętych uruchomień każdy workflow przechowuje w swojej historii. Starsze pominięte uruchomienia są usuwane, a uruchomienia, które coś zrobiły, są zawsze przechowywane.",
   "a8db80235fa5f820": "Przywróć domyślną liczbę przechowywanych pominiętych uruchomień",

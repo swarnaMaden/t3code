@@ -188,12 +188,12 @@ export const STUDIO_BOARD_HTML = String.raw`<!doctype html>
   }
 
   function screenUrl(screen, variant, state) {
-    var file = variant ? screen.file.replace(/\.html$/, "--" + variant + ".html") : screen.file;
+    var url = variant ? screen.url.replace(/\.html$/, "--" + variant + ".html") : screen.url;
     var params = new URLSearchParams();
     if (state) params.set("state", state);
     if (theme === "light" || theme === "dark") params.set("theme", theme);
     var search = params.toString();
-    return "/" + file + (search ? "?" + search : "");
+    return url + (search ? "?" + search : "");
   }
 
   function card(screen, variant, state, detail) {

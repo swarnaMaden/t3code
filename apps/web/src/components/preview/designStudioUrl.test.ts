@@ -22,6 +22,7 @@ const studio: DesignStudioState = {
           id: "cart",
           title: null,
           file: "design/journeys/checkout/cart.html",
+          url: "http://localhost:4100/design/journeys/checkout/cart.html",
           variants: ["dense"],
           states: ["ready", "empty"],
         },
@@ -29,6 +30,22 @@ const studio: DesignStudioState = {
           id: "pay",
           title: null,
           file: "design/journeys/checkout/pay.html",
+          url: "http://localhost:4100/design/journeys/checkout/pay.html",
+          variants: [],
+          states: [],
+        },
+      ],
+    },
+    {
+      name: "remote-work",
+      title: null,
+      entry: "overview",
+      screens: [
+        {
+          id: "overview",
+          title: "My remote work",
+          file: "app/src/prototype/journeys/remote-work/overview.tsx",
+          url: "http://localhost:3000/attendance/prototype/remote-work/overview",
           variants: [],
           states: [],
         },
@@ -51,7 +68,16 @@ describe("designStudioUrl", () => {
     });
     if (location?.view !== "screen") throw new Error("expected a screen");
     expect(location.screen.id).toBe("cart");
-    expect(designScreenUrl(studio, location)).toBe(url);
+    expect(designScreenUrl(location)).toBe(url);
+  });
+
+  it("locates a screen of the project's app by its route, on the app's origin", () => {
+    const url = "http://localhost:3000/attendance/prototype/remote-work/overview?state=empty";
+    const location = locateDesignUrl(studio, url);
+    if (location?.view !== "screen") throw new Error("expected a screen");
+    expect(location.screen.id).toBe("overview");
+    expect(location).toMatchObject({ variant: null, state: "empty" });
+    expect(designScreenUrl(location)).toBe(url);
   });
 
   it("locates the board and a comparison, and round-trips them", () => {

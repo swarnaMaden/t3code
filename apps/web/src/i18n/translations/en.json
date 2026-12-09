@@ -17377,7 +17377,7 @@
   "1c1929d5704758d3": "Linked environments",
   "612cd1682e2c6ea7": "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again.",
   "b43641ed4dc3539a": "Workflows",
-  "e9df8ccaf09213bd": "Work on clickable HTML prototypes in a project's design folder with the agent. Open Design Studio from the command palette; screens reload as they change, and in the desktop app you can pick elements to comment on.",
+  "c979462013405959": "Work on clickable prototypes with the agent: HTML screens in a project's design folder, or app pages listed in design/design.json. Open Design Studio from the command palette; screens reload as they change, and in the desktop app you can pick elements to comment on.",
   "ccb8d211c7da6194": "Design Studio",
   "1740c3938dd7faa9": "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
   "a8db80235fa5f820": "Reset skipped runs kept to default",

@@ -35,8 +35,19 @@ export type DesignLocation = DesignScreenLocation | DesignBoardLocation;
 
 const BOARD_PATH = "/__studio/board";
 
-const variantFile = (screen: DesignScreen, variant: string | null) =>
-  variant === null ? screen.file : screen.file.replace(/\.html$/, `--${variant}.html`);
+/** A variant is its own file next to an HTML screen: `list.html` → `list--dense.html`. */
+const variantUrl = (screen: DesignScreen, variant: string | null) =>
+  variant === null ? screen.url : screen.url.replace(/\.html$/, `--${variant}.html`);
+
+/** The URL without query or hash, or null when it does not parse. */
+const urlBase = (url: string) => {
+  try {
+    const parsed = new URL(url);
+    return { parsed, base: `${parsed.origin}${parsed.pathname}` };
+  } catch {
+    return null;
+  }
+};
 
 const parseTheme = (value: string | null): DesignTheme =>
   value === "light" || value === "dark" ? value : "system";
@@ -54,15 +65,11 @@ export function findScreen(studio: DesignStudioState, key: string): DesignScreen
 }
 
 export function locateDesignUrl(studio: DesignStudioState, url: string): DesignLocation | null {
-  if (!url.startsWith(`${studio.origin}/`)) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
+  const located = urlBase(url);
+  if (located === null) return null;
+  const { parsed, base } = located;
   const theme = parseTheme(parsed.searchParams.get("theme"));
-  if (parsed.pathname === BOARD_PATH) {
+  if (base === `${studio.origin}${BOARD_PATH}`) {
     const compareKey = parsed.searchParams.get("screen");
     const frame = DESIGN_FRAMES.find((name) => name === parsed.searchParams.get("frame"));
     return {
@@ -72,13 +79,13 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
       frame: frame ?? "phone",
     };
   }
-  const file = decodeURIComponent(parsed.pathname).replace(/^\/+/, "");
   for (const journey of studio.journeys) {
     for (const screen of journey.screens) {
       const variant =
-        screen.file === file
+        urlBase(screen.url)?.base === base
           ? null
-          : (screen.variants.find((name) => variantFile(screen, name) === file) ?? undefined);
+          : (screen.variants.find((name) => urlBase(variantUrl(screen, name))?.base === base) ??
+            undefined);
       if (variant === undefined) continue;
       return {
         view: "screen",
@@ -102,17 +109,14 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
 };
 
 /** The URL for a screen; the bridge reads `state` and `theme`, the site reads `edit`. */
-export function designScreenUrl(
-  studio: DesignStudioState,
-  target: {
-    readonly screen: DesignScreen;
-    readonly variant: string | null;
-    readonly state: string | null;
-    readonly theme: DesignTheme;
-    readonly edit: boolean;
-  },
-): string {
-  return withQuery(`${studio.origin}/${variantFile(target.screen, target.variant)}`, [
+export function designScreenUrl(target: {
+  readonly screen: DesignScreen;
+  readonly variant: string | null;
+  readonly state: string | null;
+  readonly theme: DesignTheme;
+  readonly edit: boolean;
+}): string {
+  return withQuery(variantUrl(target.screen, target.variant), [
     ["state", target.state],
     ["theme", target.theme === "system" ? null : target.theme],
     ["edit", target.edit ? "1" : null],
@@ -141,6 +145,6 @@ export function designEntryUrl(studio: DesignStudioState): string | null {
   const screen =
     journey?.screens.find((candidate) => candidate.id === journey.entry) ?? journey?.screens[0];
   return screen
-    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system", edit: false })
+    ? designScreenUrl({ screen, variant: null, state: null, theme: "system", edit: false })
     : null;
 }
