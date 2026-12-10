@@ -64,12 +64,32 @@ function handlers(module: Module, name: string | null): Array<RequestHandler> {
   return Array.isArray(value) ? value : [];
 }
 
+/**
+ * A page that loaded while another one (a board card) was installing the worker is not
+ * controlled by it, so its requests would skip the mocks. Wait briefly, then reload once.
+ */
+async function controlledByWorker() {
+  const key = "studio-root:reloaded:" + location.href;
+  if (!navigator.serviceWorker.controller) {
+    await new Promise((resolve) => {
+      navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
+      setTimeout(resolve, 1000);
+    });
+  }
+  if (navigator.serviceWorker.controller) return sessionStorage.removeItem(key);
+  if (sessionStorage.getItem(key)) throw new Error("The mock service worker does not control this page.");
+  sessionStorage.setItem(key, "1");
+  location.reload();
+  await new Promise(() => undefined);
+}
+
 /** MSW with the screen's state and the role. State handlers come first, so they win. */
 const mocksReady = (async () => {
   const scenarios = (await mocks["${design}/mocks/" + journey + "/" + screen + ".ts"]?.()) ?? {};
   const people = (await roles["${design}/mocks/roles.ts"]?.()) ?? {};
   const worker = setupWorker();
   await worker.start({ onUnhandledRequest: "bypass", quiet: true });
+  await controlledByWorker();
   worker.use(...handlers(scenarios, params.get("state") ?? "ready"), ...handlers(people, params.get("as")));
 })();
 
