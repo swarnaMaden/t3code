@@ -35,6 +35,8 @@ import { classifyChange, designSite, isServedFile } from "./designSite.ts";
 import { scanJourney } from "./scanJourney.ts";
 import * as Templates from "./templates.ts";
 
+type DesignSite = Effect.Success<ReturnType<typeof designSite>>;
+
 export class DesignStudio extends Context.Service<
   DesignStudio,
   {
@@ -176,12 +178,20 @@ const make = Effect.gen(function* () {
     return journeys;
   });
 
-  const scan = Effect.fn("DesignStudio.scan")(function* (cwd: string, origin: string) {
+  const scan = Effect.fn("DesignStudio.scan")(function* (cwd: string, site: DesignSite) {
     const initialized = yield* fs
       .exists(NodePath.join(cwd, DESIGN_STUDIO_FOLDER, "studio-bridge.js"))
       .pipe(Effect.orElseSucceed(() => false));
-    const journeys = yield* readJourneys(cwd, yield* readConfig(cwd), origin);
-    return { cwd, initialized, origin, journeys } satisfies DesignStudioState;
+    const config = yield* readConfig(cwd);
+    // The site forwards to a plain-http dev server only; its pages' text is edited through it.
+    const { preview } = config;
+    site.setApp(
+      preview?.origin.startsWith("http:")
+        ? { origin: preview.origin, sources: config.sources }
+        : null,
+    );
+    const journeys = yield* readJourneys(cwd, config, site.origin);
+    return { cwd, initialized, origin: site.origin, journeys } satisfies DesignStudioState;
   });
 
   /** Recursive watch of a workspace-relative folder: relative paths of changed files the site serves. */
@@ -280,7 +290,7 @@ const make = Effect.gen(function* () {
   const openSite = Effect.fn("DesignStudio.openSite")(function* (cwd: string) {
     const site = yield* designSite(cwd).pipe(Scope.provide(sitesScope));
     const updates = yield* PubSub.sliding<Published>(1);
-    const initial = yield* scan(cwd, site.origin);
+    const initial = yield* scan(cwd, site);
     yield* Effect.sync(() => site.publish(initial));
     const published = yield* Ref.make<Published>({ seq: 0, state: initial });
     const refreshLock = yield* Semaphore.make(1);
@@ -289,7 +299,7 @@ const make = Effect.gen(function* () {
     // Serialized so a slow older scan cannot publish after a newer one.
     const refresh = refreshLock.withPermits(1)(
       Effect.gen(function* () {
-        const state = yield* scan(cwd, site.origin);
+        const state = yield* scan(cwd, site);
         const previous = yield* Ref.get(published);
         if (Equal.equals(previous.state, state)) return previous.state;
         const next = { seq: previous.seq + 1, state };

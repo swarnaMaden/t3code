@@ -39,6 +39,16 @@ const BOARD_PATH = "/__studio/board";
 const variantUrl = (screen: DesignScreen, variant: string | null) =>
   variant === null ? screen.url : screen.url.replace(/\.html$/, `--${variant}.html`);
 
+/**
+ * An app page opens on the studio's own origin to edit its text: the site forwards it to the
+ * app's dev server and adds the editor. Null for an HTML screen, which the site serves itself.
+ */
+const appEditUrl = (studio: DesignStudioState, screen: DesignScreen) => {
+  if (screen.url.startsWith(`${studio.origin}/`)) return null;
+  const located = urlBase(screen.url);
+  return located ? `${studio.origin}${located.parsed.pathname}` : null;
+};
+
 /** The URL without query or hash, or null when it does not parse. */
 const urlBase = (url: string) => {
   try {
@@ -82,7 +92,7 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
   for (const journey of studio.journeys) {
     for (const screen of journey.screens) {
       const variant =
-        urlBase(screen.url)?.base === base
+        urlBase(screen.url)?.base === base || appEditUrl(studio, screen) === base
           ? null
           : (screen.variants.find((name) => urlBase(variantUrl(screen, name))?.base === base) ??
             undefined);
@@ -108,19 +118,21 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
   return search ? `${base}?${search}` : base;
 };
 
-/** Text edit needs the studio's site (it annotates and saves `design/` HTML), so app routes can't. */
-export const canEditText = (studio: DesignStudioState, screen: DesignScreen) =>
-  screen.url.startsWith(`${studio.origin}/`);
-
 /** The URL for a screen; the bridge reads `state` and `theme`, the site reads `edit`. */
-export function designScreenUrl(target: {
-  readonly screen: DesignScreen;
-  readonly variant: string | null;
-  readonly state: string | null;
-  readonly theme: DesignTheme;
-  readonly edit: boolean;
-}): string {
-  return withQuery(variantUrl(target.screen, target.variant), [
+export function designScreenUrl(
+  studio: DesignStudioState,
+  target: {
+    readonly screen: DesignScreen;
+    readonly variant: string | null;
+    readonly state: string | null;
+    readonly theme: DesignTheme;
+    readonly edit: boolean;
+  },
+): string {
+  const base =
+    (target.edit ? appEditUrl(studio, target.screen) : null) ??
+    variantUrl(target.screen, target.variant);
+  return withQuery(base, [
     ["state", target.state],
     ["theme", target.theme === "system" ? null : target.theme],
     ["edit", target.edit ? "1" : null],
@@ -149,6 +161,6 @@ export function designEntryUrl(studio: DesignStudioState): string | null {
   const screen =
     journey?.screens.find((candidate) => candidate.id === journey.entry) ?? journey?.screens[0];
   return screen
-    ? designScreenUrl({ screen, variant: null, state: null, theme: "system", edit: false })
+    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system", edit: false })
     : null;
 }

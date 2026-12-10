@@ -14,6 +14,7 @@ describe("parseDesignConfig", () => {
           "/abs",
           "design/more",
         ],
+        product: ["app/src", "app/src/prototype/journeys", "../nope"],
         preview: { command: "pnpm --dir app dev:mock", origin: "http://127.0.0.1:3000/ignored" },
       }),
     );
@@ -29,11 +30,12 @@ describe("parseDesignConfig", () => {
         origin: "http://127.0.0.1:3000",
         screenOrigin: "http://localhost:3000",
       },
+      sources: ["app/src/prototype/journeys", "app/src"],
     });
   });
 
   it("falls back to design/journeys alone without a readable design.json", () => {
-    const plain = { roots: [{ dir: "design/journeys", served: true }], preview: null };
+    const plain = { roots: [{ dir: "design/journeys", served: true }], preview: null, sources: [] };
     expect(parseDesignConfig(null)).toEqual({ declared: false, ...plain });
     expect(parseDesignConfig("{ half")).toEqual({ declared: true, ...plain });
     expect(parseDesignConfig('{"preview":{"origin":"file:///x"}}').preview).toBeNull();

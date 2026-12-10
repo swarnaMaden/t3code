@@ -352,12 +352,15 @@ export const DESIGN_CLAUDE_MD = "@AGENTS.md\n";
 
 /**
  * The text editor, served at `/__studio/edit.js` from memory. The site adds its tag to a screen
- * served with `?edit`, with the file's hash in `data-base`. Click a text element to change it;
- * Enter or leaving it saves, Escape cancels. Links and `data-go` don't navigate while editing.
+ * served with `?edit`: with the file's hash in `data-base` for HTML, `data-app` for an app page,
+ * whose text the site finds in the source. Click a text element to change it; Enter or leaving
+ * it saves, Escape cancels. Links and `data-go` don't navigate while editing.
  */
 export const STUDIO_EDITOR_JS = String.raw`(function () {
-  var base = document.currentScript && document.currentScript.dataset.base;
-  if (!base) return;
+  var tag = document.currentScript;
+  var base = tag && tag.dataset.base;
+  var app = tag && tag.hasAttribute("data-app");
+  if (!base && !app) return;
   var SKIP = ["SCRIPT", "STYLE", "TEMPLATE", "TEXTAREA", "TITLE", "NOSCRIPT"];
   var style = document.createElement("style");
   style.textContent =
@@ -375,10 +378,10 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     setTimeout(function () { toast.style.display = "none"; }, 3000);
   }
 
-  // Editable: written in the source (has an offset), holds only text, and the bridge doesn't fill it.
+  // Editable: holds only text, the bridge doesn't fill it, and on HTML it has a source offset.
   function editableAt(node) {
-    var el = node instanceof Element ? node.closest("[data-t3-at]") : null;
-    if (!el || SKIP.indexOf(el.tagName) !== -1 || el.closest("[data-bind]")) return null;
+    var el = !(node instanceof Element) ? null : app ? node : node.closest("[data-t3-at]");
+    if (!el || el === toast || SKIP.indexOf(el.tagName) !== -1 || el.closest("[data-bind]")) return null;
     if (!el.firstChild || !el.textContent.trim()) return null;
     for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType !== 3) return null;
     return el;
@@ -406,19 +409,28 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     el.removeAttribute("contenteditable");
     el.removeAttribute("data-t3-editing");
     var text = el.textContent;
-    if (!save || text.trim() === original.trim()) { el.textContent = original; return; }
+    // React owns an app page's text nodes: put the text back in them, never in new ones.
+    function restore() {
+      if (el.textContent === original) return;
+      if (app && el.firstChild && el.firstChild === el.lastChild) el.firstChild.data = original;
+      else el.textContent = original;
+    }
+    if (!save || text.trim() === original.trim()) return restore();
+    var edit = app
+      ? { path: location.pathname, from: original, text: text }
+      : { path: location.pathname, at: Number(el.getAttribute("data-t3-at")), base: base, text: text };
     fetch("/__studio/edit", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: location.pathname, at: Number(el.getAttribute("data-t3-at")), base: base, text: text }),
+      body: JSON.stringify(edit),
     }).then(function (r) {
-      // On success the file watcher reloads the page.
+      // On success the file watcher reloads an HTML screen; the dev server updates an app page.
       if (r.ok) return;
       if (r.status === 409) return reload();
-      el.textContent = original;
+      restore();
       return r.text().then(say);
     }, function () {
-      el.textContent = original;
+      restore();
       say("Could not reach the studio.");
     });
   }
