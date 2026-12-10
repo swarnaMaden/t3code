@@ -79,6 +79,7 @@ import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { DesignStudioBar } from "./DesignStudioBar";
+import { designCrashAnnotation } from "./designStudioUrl";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
@@ -1053,6 +1054,19 @@ export function PreviewView({
           url={url}
           viewport={viewport}
           onNavigate={(next) => void navigateToResolvedUrl(next)}
+          onFixCrash={(crash, location) => {
+            addPreviewAnnotation(
+              threadRef,
+              designCrashAnnotation({
+                id: randomUUID(),
+                crash,
+                location,
+                url,
+                createdAt: new Date().toISOString(),
+              }),
+            );
+            composerRef?.current?.focusAtEnd();
+          }}
           onViewport={(setting) =>
             void commitBrowserViewportChange({ threadRef, tabId, runtimeTabId }, setting).catch(
               () => undefined,

@@ -1,55 +1,50 @@
-// @effect-diagnostics nodeBuiltinImport:off - the test builds a real folder tree with a symlink.
+// @effect-diagnostics nodeBuiltinImport:off - the test runs a real app server for the site to forward to.
 // @effect-diagnostics globalFetchInEffect:off - a browser fetches these URLs; plain fetch is the honest client.
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { classifyChange, designSite } from "./designSite.ts";
+import { designSite } from "./designSite.ts";
 
-const makeProject = () => {
-  const cwd = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-design-site-"));
-  NodeFS.mkdirSync(NodePath.join(cwd, "design/journeys/a"), { recursive: true });
-  NodeFS.writeFileSync(
-    NodePath.join(cwd, "design/journeys/a/start.html"),
-    "<main data-screen=start>",
-  );
-  NodeFS.writeFileSync(NodePath.join(cwd, "secret.html"), "secret");
-  NodeFS.symlinkSync(NodePath.join(cwd, "secret.html"), NodePath.join(cwd, "design/leak.html"));
-  return cwd;
-};
+const makeProject = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-design-site-"));
 
-it.effect("serves files under design/ only, by their workspace-relative path", () =>
-  Effect.gen(function* () {
-    const cwd = makeProject();
-    const site = yield* designSite(cwd);
-    const get = (path: string) =>
-      Effect.promise(() => fetch(`${site.origin.replace("localhost", "127.0.0.1")}${path}`));
-
-    const screen = yield* get("/design/journeys/a/start.html");
-    expect(screen.status).toBe(200);
-    expect(screen.headers.get("content-type")).toContain("text/html");
-
-    expect((yield* get("/secret.html")).status).toBe(404);
-    expect((yield* get("/design/../secret.html")).status).toBe(404);
-    expect((yield* get("/design/%2e%2e/secret.html")).status).toBe(404);
-    // A symlink inside design/ may not lead out of it.
-    expect((yield* get("/design/leak.html")).status).toBe(404);
-  }),
+/** A stand-in dev server that echoes the path it was asked for. */
+const appServer = Effect.acquireRelease(
+  Effect.promise(
+    () =>
+      new Promise<NodeHttp.Server>((resolve) => {
+        const server = NodeHttp.createServer((request, response) =>
+          response.writeHead(200, { "content-type": "text/html" }).end(`app:${request.url}`),
+        );
+        server.listen(0, "127.0.0.1", () => resolve(server));
+      }),
+  ),
+  (server) => Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
 );
 
-it.effect("serves the board and the journeys it lists, without the project path", () =>
+it.effect("serves the board and its state, and forwards every other path to the app", () =>
   Effect.gen(function* () {
     const cwd = makeProject();
-    const site = yield* designSite(cwd);
-    const get = (path: string) =>
-      Effect.promise(() => fetch(`${site.origin.replace("localhost", "127.0.0.1")}${path}`));
+    const site = yield* designSite(cwd, () => undefined);
+    const origin = site.origin.replace("localhost", "127.0.0.1");
+    const get = (path: string) => Effect.promise(() => fetch(`${origin}${path}`));
 
     const board = yield* get("/__studio/board");
-    expect(board.status).toBe(200);
     expect(board.headers.get("content-type")).toContain("text/html");
+    expect((yield* get("/prototype/a/start")).status).toBe(404);
+
+    const app = yield* appServer;
+    const address = app.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    site.setApp({ origin: `http://127.0.0.1:${port}`, sources: [] });
+    const page = yield* get("/prototype/a/start?state=empty");
+    expect(yield* Effect.promise(() => page.text())).toBe("app:/prototype/a/start?state=empty");
+    const editing = yield* get("/prototype/a/start?edit=1");
+    expect(yield* Effect.promise(() => editing.text())).toContain('src="/__studio/edit.js"');
 
     const journeys = [
       {
@@ -60,54 +55,46 @@ it.effect("serves the board and the journeys it lists, without the project path"
           {
             id: "start",
             title: null,
-            file: "design/journeys/a/start.html",
-            url: `${site.origin}/design/journeys/a/start.html`,
-            variants: [],
-            states: [],
+            file: "src/prototype/a/start.tsx",
+            url: `${site.origin}/prototype/a/start`,
+            states: ["ready", "empty"],
           },
         ],
       },
     ];
-    site.publish({ cwd, initialized: true, origin: site.origin, journeys });
+    site.publish({ cwd, initialized: true, origin: site.origin, journeys, roles: [], crashes: [] });
     const state = yield* get("/__studio/state.json");
-    expect(yield* Effect.promise(() => state.json())).toEqual({ journeys });
+    // The board needs no project path.
+    expect(yield* Effect.promise(() => state.json())).toEqual({ journeys, roles: [] });
   }),
 );
 
-it("classifies changes for live reload", () => {
-  expect(classifyChange("design/styles.css")).toEqual({ kind: "css", path: "/design/styles.css" });
-  expect(classifyChange("design/journeys/a/start.html").kind).toBe("page");
-  expect(classifyChange("design/logo.svg").kind).toBe("other");
-});
-
-it.effect("edit mode: serves marked screens and saves text edits from its own pages only", () =>
+it.effect("keeps the newest crash report per screen, from its own pages only", () =>
   Effect.gen(function* () {
-    const cwd = makeProject();
-    const file = NodePath.join(cwd, "design/journeys/a/start.html");
-    NodeFS.writeFileSync(file, "<main data-screen=start><h1>Hello</h1></main>");
-    const site = yield* designSite(cwd);
+    let changes = 0;
+    const site = yield* designSite(makeProject(), () => changes++);
     const origin = site.origin.replace("localhost", "127.0.0.1");
-    const page = yield* Effect.promise(() =>
-      fetch(`${origin}/design/journeys/a/start.html?edit=1`).then((r) => r.text()),
-    );
-    const at = Number(/<h1 data-t3-at="(\d+)"/.exec(page)?.[1]);
-    const base = /data-base="(\w+)"/.exec(page)?.[1];
-    expect(page).toContain('src="/__studio/edit.js"');
-
-    const post = (body: object, from = origin) =>
+    const report = (body: object, from = origin) =>
       Effect.promise(() =>
-        fetch(`${origin}/__studio/edit`, {
+        fetch(`${origin}/__studio/crash`, {
           method: "POST",
           headers: { "content-type": "application/json", origin: from },
-          body: JSON.stringify({ path: "/design/journeys/a/start.html", ...body }),
-        }).then((r) => r.status),
+          body: JSON.stringify({ path: "/prototype/a/start", ...body }),
+        }).then((response) => response.status),
       );
+    const crash = { source: "react", message: "boom", file: "/src/prototype/a/start.tsx" };
 
-    expect(yield* post({ at, base, text: "Hi" }, "http://evil.test")).toBe(403);
-    expect(yield* post({ at, base, text: "Hi" })).toBe(200);
-    expect(NodeFS.readFileSync(file, "utf8")).toBe("<main data-screen=start><h1>Hi</h1></main>");
-    // The page still holds the old hash, so a second edit from it is refused.
-    expect(yield* post({ at, base, text: "Hey" })).toBe(409);
-    expect(yield* post({ path: "/secret.html", at, base, text: "x" })).toBe(404);
+    expect(yield* report({ at: 1, crash }, "http://evil.test")).toBe(403);
+    expect(site.crashes()).toEqual([]);
+
+    expect(yield* report({ at: 2, crash })).toBe(200);
+    expect(site.crashes()).toEqual([{ path: "/prototype/a/start", ...crash }]);
+    // A slower "loaded fine" from before the crash does not clear it.
+    expect(yield* report({ at: 1, crash: null })).toBe(200);
+    expect(site.crashes()).toHaveLength(1);
+
+    expect(yield* report({ at: 3, crash: null })).toBe(200);
+    expect(site.crashes()).toEqual([]);
+    expect(changes).toBe(2);
   }),
 );

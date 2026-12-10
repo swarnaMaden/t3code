@@ -1,4 +1,10 @@
-import type { DesignJourney, DesignScreen, DesignStudioState } from "@t3tools/contracts";
+import type {
+  DesignCrash,
+  DesignJourney,
+  DesignScreen,
+  DesignStudioState,
+  PreviewAnnotationPayload,
+} from "@t3tools/contracts";
 
 export const DESIGN_THEMES = ["system", "light", "dark"] as const;
 export type DesignTheme = (typeof DESIGN_THEMES)[number];
@@ -12,17 +18,17 @@ export interface DesignScreenRef {
   readonly screen: DesignScreen;
 }
 
-/** One screen, as the preview shows it. */
+/** One screen, as the preview shows it. Null state or role: the screen's default. */
 export interface DesignScreenLocation extends DesignScreenRef {
   readonly view: "screen";
-  readonly variant: string | null;
   readonly state: string | null;
+  readonly role: string | null;
   readonly theme: DesignTheme;
   /** Edit mode: click text on the screen to change it in the file. */
   readonly edit: boolean;
 }
 
-/** The board: every screen, or with `compare`, one screen's variants and states. */
+/** The board: every screen, or with `compare`, one screen's states. */
 export interface DesignBoardLocation {
   readonly view: "board";
   readonly compare: DesignScreenRef | null;
@@ -34,20 +40,6 @@ export interface DesignBoardLocation {
 export type DesignLocation = DesignScreenLocation | DesignBoardLocation;
 
 const BOARD_PATH = "/__studio/board";
-
-/** A variant is its own file next to an HTML screen: `list.html` → `list--dense.html`. */
-const variantUrl = (screen: DesignScreen, variant: string | null) =>
-  variant === null ? screen.url : screen.url.replace(/\.html$/, `--${variant}.html`);
-
-/**
- * An app page opens on the studio's own origin to edit its text: the site forwards it to the
- * app's dev server and adds the editor. Null for an HTML screen, which the site serves itself.
- */
-const appEditUrl = (studio: DesignStudioState, screen: DesignScreen) => {
-  if (screen.url.startsWith(`${studio.origin}/`)) return null;
-  const located = urlBase(screen.url);
-  return located ? `${studio.origin}${located.parsed.pathname}` : null;
-};
 
 /** The URL without query or hash, or null when it does not parse. */
 const urlBase = (url: string) => {
@@ -90,25 +82,59 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
     };
   }
   for (const journey of studio.journeys) {
-    for (const screen of journey.screens) {
-      const variant =
-        urlBase(screen.url)?.base === base || appEditUrl(studio, screen) === base
-          ? null
-          : (screen.variants.find((name) => urlBase(variantUrl(screen, name))?.base === base) ??
-            undefined);
-      if (variant === undefined) continue;
-      return {
-        view: "screen",
-        journey,
-        screen,
-        variant,
-        state: parsed.searchParams.get("state"),
-        theme,
-        edit: parsed.searchParams.has("edit"),
-      };
-    }
+    const screen = journey.screens.find((candidate) => urlBase(candidate.url)?.base === base);
+    if (!screen) continue;
+    return {
+      view: "screen",
+      journey,
+      screen,
+      state: parsed.searchParams.get("state"),
+      role: parsed.searchParams.get("as"),
+      theme,
+      edit: parsed.searchParams.has("edit"),
+    };
   }
   return null;
+}
+
+/** The crash the screen at this location reported last, if it has not recovered. */
+export function screenCrash(studio: DesignStudioState, screen: DesignScreen): DesignCrash | null {
+  const path = urlBase(screen.url)?.parsed.pathname;
+  return studio.crashes.find((crash) => crash.path === path) ?? null;
+}
+
+/**
+ * "Fix with agent": the crash as a preview annotation for the composer, like a picked element.
+ * Its comment is what the agent reads, so it stays English.
+ */
+export function designCrashAnnotation(input: {
+  readonly id: string;
+  readonly crash: DesignCrash;
+  readonly location: DesignScreenLocation;
+  readonly url: string;
+  readonly createdAt: string;
+}): PreviewAnnotationPayload {
+  const { crash, location } = input;
+  const name = `${location.journey.title ?? location.journey.name} › ${location.screen.title ?? location.screen.id}`;
+  const comment = [
+    `Fix this Design Studio screen: it crashed (${crash.source === "vite" ? "Vite error" : "React error"}).`,
+    crash.message,
+    `Error file: ${crash.file ?? "unknown"}`,
+    `Screen file: ${location.screen.file}`,
+    `Screen: ${input.url}`,
+  ].join("\n");
+  return {
+    id: input.id,
+    pageUrl: input.url,
+    pageTitle: name,
+    comment,
+    elements: [],
+    regions: [],
+    strokes: [],
+    styleChanges: [],
+    screenshot: null,
+    createdAt: input.createdAt,
+  };
 }
 
 const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string | null]>) => {
@@ -118,28 +144,30 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
   return search ? `${base}?${search}` : base;
 };
 
-/** The URL for a screen; the bridge reads `state` and `theme`, the site reads `edit`. */
+/**
+ * The URL for a screen; the app's StudioRoot reads `state`, `as` and `theme`, the studio's site
+ * reads `edit`. The default state and role are spelled out, since StudioRoot can't tell which
+ * export came first.
+ */
 export function designScreenUrl(
   studio: DesignStudioState,
   target: {
     readonly screen: DesignScreen;
-    readonly variant: string | null;
     readonly state: string | null;
+    readonly role: string | null;
     readonly theme: DesignTheme;
     readonly edit: boolean;
   },
 ): string {
-  const base =
-    (target.edit ? appEditUrl(studio, target.screen) : null) ??
-    variantUrl(target.screen, target.variant);
-  return withQuery(base, [
-    ["state", target.state],
+  return withQuery(target.screen.url, [
+    ["state", target.state ?? target.screen.states[0] ?? null],
+    ["as", target.role ?? studio.roles[0] ?? null],
     ["theme", target.theme === "system" ? null : target.theme],
     ["edit", target.edit ? "1" : null],
   ]);
 }
 
-/** The URL for the board, or for comparing one screen's variants and states. */
+/** The URL for the board, or for comparing one screen's states. */
 export function designBoardUrl(
   studio: DesignStudioState,
   target: {
@@ -161,6 +189,6 @@ export function designEntryUrl(studio: DesignStudioState): string | null {
   const screen =
     journey?.screens.find((candidate) => candidate.id === journey.entry) ?? journey?.screens[0];
   return screen
-    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system", edit: false })
+    ? designScreenUrl(studio, { screen, state: null, role: null, theme: "system", edit: false })
     : null;
 }

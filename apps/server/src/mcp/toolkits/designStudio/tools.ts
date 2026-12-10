@@ -21,7 +21,7 @@ const shared = {
 const DesignStateTool = Tool.make("design_state", {
   ...shared,
   description:
-    "Read this thread's Design Studio prototypes in design/: journeys and screens with their files, plus the rules for writing screens. A screen's preview URL is `${origin}/${file}`. Call before creating or editing prototypes.",
+    "Read this thread's Design Studio prototypes: React screens under the app's dev-only `/prototype/*` routes, by journey, with their files, mock states and roles, screens that crashed in the preview, and the guide for writing them. A screen opens at its `url`; `?state=`, `?as=` and `?theme=` pick its mock state, role and theme. Call before creating or editing prototypes.",
   success: Schema.Struct({ state: DesignStudioState, guide: Schema.String }),
 })
   .annotate(Tool.Title, "Read design prototypes")
@@ -33,7 +33,7 @@ const DesignStateTool = Tool.make("design_state", {
 const DesignInitTool = Tool.make("design_init", {
   ...shared,
   description:
-    "Set up Design Studio in this thread's project: writes design/studio-bridge.js and, when missing, design/AGENTS.md and an example journey. Call when design_state says initialized is false.",
+    "Set up Design Studio in this thread's Vite + React app: design/design.json and its guide, MSW, a dev-only `/prototype/*` gate in the app's entry, StudioRoot, and an example journey. Then starts the app's dev server. Call when design_state says initialized is false. If it fails naming one manual step, do that step and call it again.",
   success: Schema.Struct({ state: DesignStudioState }),
 })
   .annotate(Tool.Title, "Set up design prototypes")

@@ -633,7 +633,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Design Studio"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("beta design prototype mockup screens html preview designer figma")],
+    searchTerms: [msg("beta design prototype mockup screens react mock preview designer figma")],
   },
   {
     id: "prompt-suggestions-beta",

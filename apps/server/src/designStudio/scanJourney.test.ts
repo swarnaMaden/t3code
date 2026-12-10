@@ -1,130 +1,76 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { parseScreenStates, scanJourney } from "./scanJourney.ts";
+import { parseMockExports, scanJourney } from "./scanJourney.ts";
 
 const SITE = "http://localhost:4100";
-const APP = "http://localhost:3000";
 
 describe("scanJourney", () => {
-  it("groups variants under their screen, orders by journey.json, and reads states", () => {
+  it("lists journey.json routes as screens, with states from their mocks", () => {
     const journey = scanJourney({
-      name: "checkout",
-      dir: "design/journeys/checkout",
-      files: [
-        "journey.json",
-        "pay.html",
-        "cart.html",
-        "cart--dense.html",
-        "orphan--x.html",
-        "notes.md",
-        ".tmp.html",
-      ],
+      name: "remote-work",
+      dir: "src/prototype/remote-work",
+      files: ["JOURNEY.md", "journey.json", "overview.tsx", "request.tsx"],
       journeyJson: JSON.stringify({
-        title: "Checkout",
-        entry: "cart",
-        screens: { cart: { title: "Your cart" }, missing: { title: "Gone" } },
+        title: "Remote work",
+        entry: "missing",
+        screens: {
+          overview: { title: "My remote work", route: "/prototype/remote-work/overview" },
+          request: { route: "/prototype/remote-work/request" },
+          relative: { route: "no-leading-slash" },
+          unrouted: { title: "No route" },
+        },
       }),
-      sourceByFile: new Map([
-        ["cart.html", '<main data-screen="cart" data-states="ready  empty error">'],
-      ]),
-      origins: { site: SITE, app: null },
+      statesById: new Map([["overview", ["ready", "loading", "error"]]]),
+      origin: SITE,
     });
 
     expect(journey).toEqual({
-      name: "checkout",
-      title: "Checkout",
-      entry: "cart",
+      name: "remote-work",
+      title: "Remote work",
+      entry: "overview",
       screens: [
         {
-          id: "cart",
-          title: "Your cart",
-          file: "design/journeys/checkout/cart.html",
-          url: `${SITE}/design/journeys/checkout/cart.html`,
-          variants: ["dense"],
-          states: ["ready", "empty", "error"],
+          id: "overview",
+          title: "My remote work",
+          file: "src/prototype/remote-work/overview.tsx",
+          url: `${SITE}/prototype/remote-work/overview`,
+          states: ["ready", "loading", "error"],
         },
         {
-          id: "pay",
+          id: "request",
           title: null,
-          file: "design/journeys/checkout/pay.html",
-          url: `${SITE}/design/journeys/checkout/pay.html`,
-          variants: [],
+          file: "src/prototype/remote-work/request.tsx",
+          url: `${SITE}/prototype/remote-work/request`,
           states: [],
         },
       ],
     });
   });
 
-  it("survives a half-written journey.json and falls back to the first screen as entry", () => {
+  it("lists nothing from a half-written journey.json", () => {
     const journey = scanJourney({
       name: "x",
-      dir: "design/journeys/x",
-      files: ["b.html", "a.html"],
-      journeyJson: '{ "entry": "nope", ',
-      sourceByFile: new Map(),
-      origins: { site: SITE, app: null },
+      dir: "src/prototype/x",
+      files: ["a.tsx"],
+      journeyJson: '{ "screens": { "a": ',
+      statesById: new Map(),
+      origin: SITE,
     });
-    expect(journey.title).toBeNull();
-    expect(journey.screens.map((screen) => screen.id)).toEqual(["a", "b"]);
-    expect(journey.entry).toBe("a");
-  });
-
-  it("lists journey.json routes as app screens, with states from the page named after each id", () => {
-    const journey = scanJourney({
-      name: "remote-work",
-      dir: "app/src/prototype/journeys/remote-work",
-      files: ["JOURNEY.md", "journey.json", "overview.tsx", "request.tsx", "stray.html"],
-      journeyJson: JSON.stringify({
-        entry: "overview",
-        screens: {
-          overview: {
-            title: "My remote work",
-            route: "/attendance/prototype/remote-work/overview",
-          },
-          request: { route: "/attendance/prototype/remote-work/request" },
-          relative: { route: "no-leading-slash" },
-        },
-      }),
-      sourceByFile: new Map([
-        ["overview.tsx", '<Screen\n  data-screen="overview"\n  data-states="ready loading error">'],
-      ]),
-      origins: { site: null, app: APP },
-    });
-
-    expect(journey.screens).toEqual([
-      {
-        id: "overview",
-        title: "My remote work",
-        file: "app/src/prototype/journeys/remote-work/overview.tsx",
-        url: `${APP}/attendance/prototype/remote-work/overview`,
-        variants: [],
-        states: ["ready", "loading", "error"],
-      },
-      {
-        id: "request",
-        title: null,
-        file: "app/src/prototype/journeys/remote-work/request.tsx",
-        url: `${APP}/attendance/prototype/remote-work/request`,
-        variants: [],
-        states: [],
-      },
-    ]);
-    // Without a declared app preview, routes have nowhere to open.
-    expect(scanJourney({ ...journeyInput(), origins: { site: null, app: null } }).screens).toEqual(
-      [],
-    );
-  });
-
-  it("reads single-quoted states and ignores missing ones", () => {
-    expect(parseScreenStates("<main data-states='a b'>")).toEqual(["a", "b"]);
-    expect(parseScreenStates("<main>")).toEqual([]);
+    expect(journey).toEqual({ name: "x", title: null, entry: null, screens: [] });
   });
 });
 
-const journeyInput = () => ({
-  name: "j",
-  dir: "app/j",
-  files: ["journey.json", "a.tsx"],
-  journeyJson: JSON.stringify({ screens: { a: { route: "/a" } } }),
-  sourceByFile: new Map<string, string>(),
+describe("parseMockExports", () => {
+  it("lists exported values in source order, skipping types and default", () => {
+    const source = `import { http, delay } from "msw";
+export type Scenario = ReadonlyArray<unknown>;
+export const ready = [http.get("/api/tasks", () => null)];
+export let empty = [];
+const failing = [];
+export { failing as error, type Scenario as S };
+export async function loading() {}
+export default { ready };
+`;
+    expect(parseMockExports(source)).toEqual(["ready", "empty", "error", "loading"]);
+  });
 });

@@ -1,11 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off - a raw HTTP server keeps SSE responses open for live reload.
+// @effect-diagnostics nodeBuiltinImport:off - a raw HTTP server keeps SSE responses open and proxies the app's HMR socket.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import {
-  DESIGN_STUDIO_FOLDER,
+  DesignCrash,
   type DesignScreen,
   DesignStudioError,
   type DesignStudioState,
@@ -15,104 +15,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { STUDIO_BOARD_HTML, STUDIO_EDITOR_JS } from "./templates.ts";
-import {
-  AppTextEdit,
-  TextEdit,
-  annotateScreen,
-  applyTextEdit,
-  findSourceText,
-  replaceSourceText,
-  type SourceText,
-} from "./textEdit.ts";
+import { TextEdit, findSourceText, replaceSourceText, type SourceText } from "./textEdit.ts";
 
-/**
- * What a screen does on a change: swap stylesheets, reload if it is the changed page, or nothing.
- * `state` tells boards the list of screens changed; screens ignore it.
- */
-export type DesignChange = {
-  readonly kind: "css" | "page" | "state" | "other";
-  readonly path: string;
-};
-
-const CONTENT_TYPES: Readonly<Record<string, string>> = {
-  ".html": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-};
-
-/** Files a screen can load. Anything else under design/ (editor temp files, dotfiles) is ignored. */
-export const isServedFile = (relativePath: string): boolean => {
-  const name = NodePath.posix.basename(relativePath);
-  return !name.startsWith(".") && NodePath.posix.extname(name).toLowerCase() in CONTENT_TYPES;
-};
-
-/** `design/journeys/x/a.css` → `{ kind: "css", path: "/design/journeys/x/a.css" }`. */
-export const classifyChange = (relativePath: string): DesignChange => {
-  const extension = NodePath.posix.extname(relativePath).toLowerCase();
-  return {
-    kind: extension === ".css" ? "css" : extension === ".html" ? "page" : "other",
-    path: `/${relativePath}`,
-  };
-};
-
-/**
- * The real path of a file a screen may load, or null. Only files under design/, and symlinks
- * may not lead out of it.
- */
-const resolveDesignFile = async (cwd: string, designRoot: string, urlPath: string) => {
-  const relativePath = decodeURIComponent(urlPath).replace(/^\/+/, "");
-  const requested = NodePath.resolve(cwd, relativePath);
-  if (!requested.startsWith(designRoot + NodePath.sep) || !isServedFile(relativePath)) return null;
-  try {
-    const real = await NodeFSP.realpath(requested);
-    return real.startsWith(designRoot + NodePath.sep) ? real : null;
-  } catch {
-    return null;
-  }
-};
-
-const isHtml = (path: string) => NodePath.extname(path).toLowerCase() === ".html";
-
-/** In edit mode (`?edit`) a screen is served marked for the editor; see `textEdit.ts`. */
-const serveFile = async (
-  cwd: string,
-  designRoot: string,
-  url: URL,
-  response: NodeHttp.ServerResponse,
-) => {
-  const real = await resolveDesignFile(cwd, designRoot, url.pathname);
-  if (!real) return response.writeHead(404).end("Not found");
-  try {
-    const raw = await NodeFSP.readFile(real);
-    const body =
-      url.searchParams.has("edit") && isHtml(real)
-        ? annotateScreen(raw.toString("utf8"), EDITOR_PATH)
-        : raw;
-    response.writeHead(200, {
-      "content-type":
-        CONTENT_TYPES[NodePath.extname(real).toLowerCase()] ?? "application/octet-stream",
-      "cache-control": "no-store",
-    });
-    response.end(body);
-  } catch {
-    response.writeHead(404).end("Not found");
-  }
-};
+const STATE_PATH = "/__studio/state.json";
+const EDITOR_PATH = "/__studio/edit.js";
 
 const readBody = (request: NodeHttp.IncomingMessage, limit: number) =>
   new Promise<string | null>((resolve) => {
@@ -129,11 +35,23 @@ const readBody = (request: NodeHttp.IncomingMessage, limit: number) =>
     request.on("error", () => resolve(null));
   });
 
-const decodeEdit = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Union([TextEdit, AppTextEdit])),
-);
+const decodeEdit = Schema.decodeUnknownOption(Schema.fromJsonString(TextEdit));
 
-/** The app a site forwards its other paths to, and the folders its pages' text may be written in. */
+/** What a screen's StudioRoot posts after each load (`crash: null`) or crash; `at` orders them. */
+const CrashReport = Schema.Struct({
+  path: Schema.String.check(Schema.isMaxLength(2000)),
+  at: Schema.Finite,
+  crash: Schema.NullOr(
+    Schema.Struct({
+      source: DesignCrash.fields.source,
+      message: Schema.String.check(Schema.isMaxLength(8000)),
+      file: Schema.NullOr(Schema.String.check(Schema.isMaxLength(2000))),
+    }),
+  ),
+});
+const decodeCrashReport = Schema.decodeUnknownOption(Schema.fromJsonString(CrashReport));
+
+/** The app a site forwards its other paths to, and the folders its screens' text may be written in. */
 export interface AppTarget {
   readonly origin: string;
   readonly sources: ReadonlyArray<string>;
@@ -176,14 +94,14 @@ const listSources = async (cwd: string, folders: ReadonlyArray<string>) => {
 type Reply = (status: number, message: string) => void;
 
 /**
- * An app page's text edit: the text is looked up in the screen's source, then in the app's other
+ * A screen's text edit: the text is looked up in the screen's source, then in the app's other
  * source folders, and replaced only where it is written exactly once. Vite's HMR shows the change.
  */
-const editAppText = async (
+const editText = async (
   cwd: string,
   app: AppTarget,
   screen: DesignScreen,
-  edit: AppTextEdit,
+  edit: TextEdit,
   reply: Reply,
 ) => {
   const candidates = [
@@ -217,53 +135,76 @@ const editAppText = async (
   reply(200, "Saved");
 };
 
+type Current = {
+  readonly app: AppTarget | null;
+  readonly screens: ReadonlyArray<DesignScreen>;
+};
+
 /**
- * `POST /__studio/edit`: one text edit from the editor. Only from the site's own pages: the
- * Origin must be this host, and a JSON body makes any other origin's request need a CORS
- * preflight, which this server never grants. The file watcher reloads an HTML screen after the
- * write; an app page updates through its dev server.
+ * Only the site's own pages may post: the Origin must be this host, and a JSON body makes any
+ * other origin's request need a CORS preflight, which this server never grants.
  */
+const isOwnJsonPost = (request: NodeHttp.IncomingMessage) =>
+  request.headers.origin === `http://${request.headers.host}` &&
+  request.headers["content-type"]?.startsWith("application/json") === true;
+
+const replyText =
+  (response: NodeHttp.ServerResponse): Reply =>
+  (status, message) =>
+    response.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(message);
+
+/** `POST /__studio/edit`: one text edit from the editor; the app's dev server shows the change. */
 const handleEdit = async (
-  site: { readonly cwd: string; readonly designRoot: string },
-  current: { readonly app: AppTarget | null; readonly screens: ReadonlyArray<DesignScreen> },
+  cwd: string,
+  current: Current,
   request: NodeHttp.IncomingMessage,
   response: NodeHttp.ServerResponse,
 ) => {
-  const reply: Reply = (status, message) =>
-    response.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(message);
-  if (
-    request.headers.origin !== `http://${request.headers.host}` ||
-    !request.headers["content-type"]?.startsWith("application/json")
-  ) {
-    return reply(403, "Forbidden");
-  }
+  const reply = replyText(response);
+  if (!isOwnJsonPost(request)) return reply(403, "Forbidden");
   const body = await readBody(request, 64 * 1024);
   const decoded = body === null ? Option.none() : decodeEdit(body);
   if (Option.isNone(decoded)) return reply(400, "Bad edit");
   const edit = decoded.value;
+  const screen = current.screens.find((candidate) => new URL(candidate.url).pathname === edit.path);
+  if (!current.app || !screen) return reply(404, "This page is not a Design Studio screen.");
   try {
-    if (!("at" in edit)) {
-      const screen = current.screens.find(
-        (candidate) => !isHtml(candidate.file) && new URL(candidate.url).pathname === edit.path,
-      );
-      if (!current.app || !screen) return reply(404, "This page is not a Design Studio screen.");
-      return await editAppText(site.cwd, current.app, screen, edit, reply);
-    }
-    const real = await resolveDesignFile(site.cwd, site.designRoot, edit.path);
-    if (!real || !isHtml(real)) return reply(404, "Not found");
-    const next = applyTextEdit(await NodeFSP.readFile(real, "utf8"), edit);
-    if (next === "changed") return reply(409, "The screen changed since it loaded.");
-    if (next === "not-text") return reply(422, "Only plain text can be edited here.");
-    await replaceFile(real, next);
-    reply(200, "Saved");
+    await editText(cwd, current.app, screen, edit, reply);
   } catch {
     reply(500, "Could not save the edit.");
   }
 };
 
+const MAX_CRASH_PATHS = 200;
+
 /**
- * Forwards a request to the app's dev server, so its pages can open on this site's origin and
- * save edits here. With `?edit`, a page comes back with the editor appended.
+ * Crashes by screen path, from `POST /__studio/crash`. A report older than the path's last one
+ * is dropped, so a slow "loaded fine" cannot clear a newer crash.
+ */
+const makeCrashes = (onChange: () => void) => {
+  const byPath = new Map<string, { readonly at: number; readonly crash: DesignCrash | null }>();
+  const handle = async (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
+    const reply = replyText(response);
+    if (!isOwnJsonPost(request)) return reply(403, "Forbidden");
+    const body = await readBody(request, 16 * 1024);
+    const decoded = body === null ? Option.none() : decodeCrashReport(body);
+    if (Option.isNone(decoded)) return reply(400, "Bad report");
+    const { path, at, crash } = decoded.value;
+    reply(200, "");
+    const previous = byPath.get(path);
+    if (previous && previous.at > at) return;
+    byPath.delete(path);
+    if (byPath.size >= MAX_CRASH_PATHS) byPath.delete(byPath.keys().next().value!);
+    byPath.set(path, { at, crash: crash === null ? null : { path, ...crash } });
+    if ((previous?.crash ?? null) !== null || crash !== null) onChange();
+  };
+  const list = () => [...byPath.values()].flatMap((entry) => (entry.crash ? [entry.crash] : []));
+  return { handle, list };
+};
+
+/**
+ * Forwards a request to the app's dev server, so screens open on this site's origin and can
+ * post here. With `?edit`, a page comes back with the editor appended.
  */
 const proxyToApp = (
   app: AppTarget,
@@ -305,7 +246,7 @@ const proxyToApp = (
         delete answerHeaders["content-length"];
         response.writeHead(answer.statusCode ?? 502, answerHeaders);
         response.end(
-          `${Buffer.concat(chunks).toString("utf8")}\n<script src="${EDITOR_PATH}" data-app></script>\n`,
+          `${Buffer.concat(chunks).toString("utf8")}\n<script src="${EDITOR_PATH}"></script>\n`,
         );
       });
     },
@@ -343,42 +284,40 @@ const proxyUpgrade = (
   socket.on("close", () => upstream.destroy());
 };
 
-const STATE_PATH = "/__studio/state.json";
-const EDITOR_PATH = "/__studio/edit.js";
-const EDIT_PATH = "/__studio/edit";
-
 /**
- * Serves `<cwd>/design/` on a loopback port; URL paths equal workspace-relative paths. Other
- * paths go to the app design.json declares, so its pages can be edited here too.
- * `broadcast` tells open screens about a change (SSE); `publish` sets what the board lists.
- * `?edit` adds the text editor to a screen, which saves through `POST /__studio/edit`.
+ * Serves the board on a loopback port and forwards other paths to the app, so screens open on
+ * this origin and can post edits and crashes to it. `publish` sets what the board lists;
+ * `onCrash` runs when `crashes()` changes.
  */
-export const designSite = (cwd: string) =>
+export const designSite = (cwd: string, onCrash: () => void) =>
   Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
         // realpath so the containment check holds when the project path has a symlink in it.
         const realCwd = await NodeFSP.realpath(cwd);
-        const designRoot = NodePath.join(realCwd, DESIGN_STUDIO_FOLDER);
         const listeners = new Set<NodeHttp.ServerResponse>();
         const upgraded = new Set<NodeNet.Socket>();
-        let stateJson = '{"journeys":[]}';
-        let current: Parameters<typeof handleEdit>[1] = { app: null, screens: [] };
+        const crashes = makeCrashes(onCrash);
+        let stateJson = '{"journeys":[],"roles":[]}';
+        let current: Current = { app: null, screens: [] };
         const sendText = (response: NodeHttp.ServerResponse, type: string, body: string) =>
           response.writeHead(200, { "content-type": type, "cache-control": "no-store" }).end(body);
         const server = NodeHttp.createServer((request, response) => {
           const url = new URL(request.url ?? "/", "http://localhost");
-          if (url.pathname === EDIT_PATH && request.method === "POST") {
-            void handleEdit({ cwd: realCwd, designRoot }, current, request, response);
-            return;
+          if (!url.pathname.startsWith("/__studio/")) {
+            if (current.app) return proxyToApp(current.app, url, request, response);
+            return void response
+              .writeHead(404, { "content-type": "text/plain; charset=utf-8" })
+              .end("design/design.json declares no app preview.");
           }
-          const isStudioPath =
-            url.pathname.startsWith("/__studio/") ||
-            url.pathname.startsWith(`/${DESIGN_STUDIO_FOLDER}/`);
-          if (!isStudioPath && current.app) return proxyToApp(current.app, url, request, response);
+          if (request.method === "POST" && url.pathname === "/__studio/edit") {
+            return void handleEdit(realCwd, current, request, response);
+          }
+          if (request.method === "POST" && url.pathname === "/__studio/crash") {
+            return void crashes.handle(request, response);
+          }
           if (request.method !== "GET" && request.method !== "HEAD") {
-            response.writeHead(405).end();
-            return;
+            return void response.writeHead(405).end();
           }
           if (url.pathname === "/__studio/events") {
             response.writeHead(200, {
@@ -400,7 +339,7 @@ export const designSite = (cwd: string) =>
           if (url.pathname === EDITOR_PATH) {
             return sendText(response, "text/javascript; charset=utf-8", STUDIO_EDITOR_JS);
           }
-          void serveFile(realCwd, designRoot, url, response);
+          response.writeHead(404).end("Not found");
         });
         server.on("upgrade", (request: NodeHttp.IncomingMessage, socket: NodeNet.Socket, head) => {
           if (!current.app) return socket.destroy();
@@ -414,25 +353,21 @@ export const designSite = (cwd: string) =>
         });
         const address = server.address();
         const port = typeof address === "object" && address !== null ? address.port : 0;
-        const broadcast = (change: DesignChange) => {
-          const message = `data: ${JSON.stringify(change)}\n\n`;
-          for (const listener of listeners) listener.write(message);
-        };
         return {
           server,
           listeners,
           upgraded,
           // `localhost`, not 127.0.0.1: desktop previews of remote environments tunnel localhost.
           origin: `http://localhost:${port}`,
-          broadcast,
           publish: (state: DesignStudioState) => {
             current = { ...current, screens: state.journeys.flatMap((journey) => journey.screens) };
-            stateJson = JSON.stringify({ journeys: state.journeys });
-            broadcast({ kind: "state", path: STATE_PATH });
+            stateJson = JSON.stringify({ journeys: state.journeys, roles: state.roles });
+            for (const listener of listeners) listener.write("data: state\n\n");
           },
           setApp: (app: AppTarget | null) => {
             current = { ...current, app };
           },
+          crashes: crashes.list,
         };
       },
       catch: (cause) =>
@@ -446,10 +381,5 @@ export const designSite = (cwd: string) =>
         server.closeAllConnections();
       }),
   ).pipe(
-    Effect.map(({ origin, broadcast, publish, setApp }) => ({
-      origin,
-      broadcast,
-      publish,
-      setApp,
-    })),
+    Effect.map(({ origin, publish, setApp, crashes }) => ({ origin, publish, setApp, crashes })),
   );
