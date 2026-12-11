@@ -262,7 +262,7 @@ function DesignStudioRow() {
       serverScoped
       {...searchableSetting("design-studio-beta")}
       settingKeys={["designStudioEnabled"]}
-      description={gt`Work on clickable prototypes with the agent: HTML screens in a project's design folder, or app pages listed in design/design.json. Open Design Studio from the command palette; screens reload as they change, and in the desktop app you can pick elements to comment on.`}
+      description={gt`Build prototypes of your React app with the agent: screens on dev-only /prototype routes, with APIs and sign-in mocked. Open Design Studio from the command palette; screens update as they change, and in the desktop app you can pick elements to comment on.`}
       control={
         <ScopedSwitch
           settingKeys={["designStudioEnabled"]}

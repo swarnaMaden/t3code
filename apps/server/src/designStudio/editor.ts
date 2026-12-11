@@ -1,13 +1,9 @@
 /**
  * The screen half of an edit session (`?edit=<session>`); the panel half is DesignStudioInspector.
- * An HTML save returns how far later `data-t3-at` offsets moved, so the page needn't reload.
+ * The site appends it to an app screen it forwards; saves show through the app's dev server.
  * Plain JS in a raw string: no backticks or dollar-brace in here.
  */
 export const STUDIO_EDITOR_JS = String.raw`(function () {
-  var tag = document.currentScript;
-  var base = tag && tag.dataset.base;
-  var app = !!tag && tag.hasAttribute("data-app");
-  if (!base && !app) return;
   var sessionParam = new URLSearchParams(location.search).get("edit") || "";
   var session = /^[\w-]{16,64}$/.test(sessionParam) ? sessionParam : null;
   var PROPS = ["width", "height", "padding-top", "padding-right", "padding-bottom", "padding-left",
@@ -112,16 +108,9 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     return type && typeof type !== "string" ? type.displayName || type.name || null : null;
   }
 
-  function fileOfPath(path) { return decodeURIComponent(path).replace(/^\/+/, ""); }
-  function baseName(file) { return file.split("/").pop(); }
 
   // Where a change to this element is saved, or why it can't be.
   function targetOf(el) {
-    if (!app) {
-      return el.hasAttribute("data-t3-at")
-        ? { file: fileOfPath(location.pathname), line: null, column: null, save: true }
-        : { reason: "not-in-file" };
-    }
     var found = reactSource(el);
     if (!found || (!found.source && !found.host)) {
       return { reason: "no-source" };
@@ -240,7 +229,7 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     var target = targetOf(el);
     var forced = forcedOn(el, forcingRules());
     var cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
-    var found = app ? reactSource(el) : null;
+    var found = reactSource(el);
     // A host element is labelled with the component that rendered it.
     var name = found ? componentName(found.host ? found.fiber._debugOwner : found.fiber) : null;
     return {
@@ -252,7 +241,7 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
       component: name ? String(name).slice(0, 200) : null,
       source: target.file ? { file: target.file, line: target.line, column: target.column } : null,
       selector: selectorOf(el),
-      htmlPreview: el.outerHTML.replace(/ data-t3-at="\d+"/g, "").slice(0, 2000),
+      htmlPreview: el.outerHTML.slice(0, 2000),
       values: values,
       own: own,
       display: cs.display,
@@ -324,74 +313,32 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
 
   // ---- Saving
 
-  // Saves run one at a time, so each HTML save uses the hash the one before it returned.
+  // Saves run one at a time, in the order they were made.
   var queue = Promise.resolve();
-  var inflight = 0;
-  var heard = null;
   function post(path, body) {
-    inflight += 1;
     var run = queue.then(function () {
-      if (!app) body.base = base;
       return fetch(path, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       }).then(function (r) {
-        if (r.status === 409 && !app) { reload(); return new Promise(function () {}); }
         if (!r.ok) return r.text().then(function (message) { throw new Error(message); });
-        if (app) return;
-        return r.json().then(function (saved) {
-          base = saved.base;
-          shift(body.at, saved.delta);
-        });
       }, function () { throw new Error("Could not reach the studio."); });
     });
-    queue = run.catch(function () {}).then(function () {
-      inflight -= 1;
-      // Someone else changed the file while this was saving: show their change.
-      if (inflight === 0 && heard !== null && heard !== base) reload();
-      heard = null;
-    });
+    queue = run.catch(function () {});
     return run;
-  }
-
-  // An HTML save grew or shrank the file after the element's start tag.
-  function shift(at, delta) {
-    if (!delta) return;
-    document.querySelectorAll("[data-t3-at]").forEach(function (node) {
-      var value = Number(node.getAttribute("data-t3-at"));
-      if (value > at) node.setAttribute("data-t3-at", String(value + delta));
-    });
-  }
-
-  function reload() {
-    sessionStorage.setItem("studio.scroll", String(scrollY));
-    location.reload();
-  }
-  // The bridge asks before reloading for a change to this page: skip the ones this page made.
-  if (window.studio && !app) {
-    window.studio.keeps = function (change) {
-      if (change.hash === base) return true;
-      if (inflight === 0) return false;
-      heard = change.hash || "unknown";
-      return true;
-    };
   }
 
   function saveStyle(el, style, classes) {
     var target = targetOf(el);
     if (!target.save) return Promise.reject(new Error("This element can't be changed by hand. Ask the agent."));
-    var body = app
-      ? { path: location.pathname, file: target.file, line: target.line, column: target.column, tag: el.tagName.toLowerCase(), style: style }
-      : { path: location.pathname, at: Number(el.getAttribute("data-t3-at")), style: style };
+    var body = { path: location.pathname, file: target.file, line: target.line, column: target.column, tag: el.tagName.toLowerCase(), style: style };
     if (classes) body.classes = classes;
     return post("/__studio/style", body);
   }
 
   function saveText(el, from, text) {
-    return post("/__studio/edit", app
-      ? { path: location.pathname, from: from, text: text }
-      : { path: location.pathname, at: Number(el.getAttribute("data-t3-at")), text: text });
+    return post("/__studio/edit", { path: location.pathname, from: from, text: text });
   }
 
   // ---- Styles: live while dragging, saved on commit, undoable
@@ -510,7 +457,6 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
 
   function textOnly(el) {
     if (!el || NOT_TEXT.indexOf(el.tagName) !== -1 || el.closest("[data-bind]")) return false;
-    if (!app && !el.hasAttribute("data-t3-at")) return false;
     if (!el.firstChild || !el.textContent.trim()) return false;
     for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType !== 3) return false;
     return true;

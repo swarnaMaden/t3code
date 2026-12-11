@@ -2,7 +2,6 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as DesignStudio from "../../../designStudio/DesignStudio.ts";
-import { DESIGN_AGENTS_MD } from "../../../designStudio/templates.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -28,10 +27,10 @@ export const layer = McpToolAccess.toLayer(DesignStudioToolkit, {
   design_state: McpToolAccess.readsAsCaller(() =>
     Effect.gen(function* () {
       const designStudio = yield* DesignStudio.DesignStudio;
-      const state = yield* designStudio
-        .state({ cwd: yield* callerCwd })
-        .pipe(Effect.mapError(toFailure));
-      return { state, guide: DESIGN_AGENTS_MD };
+      const cwd = yield* callerCwd;
+      const state = yield* designStudio.state({ cwd }).pipe(Effect.mapError(toFailure));
+      const guide = yield* designStudio.guide({ cwd }).pipe(Effect.mapError(toFailure));
+      return { state, guide };
     }),
   ),
   design_init: McpToolAccess.actsAsCaller(() =>

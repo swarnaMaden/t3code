@@ -6,10 +6,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 /**
- * `design/design.json`, written by a project whose design setup another studio (Harbor) owns.
- * Only the fields Design Studio reads; the rest of the file is the other studio's.
+ * `design/design.json`: written by `design init`, or by another studio (Harbor) that shares the
+ * format. Only the fields the server reads; `theme` is read by the app's StudioRoot.
  */
 const DesignConfigFile = Schema.Struct({
+  app: Schema.optional(Schema.String),
   screens: Schema.optional(Schema.Array(Schema.String)),
   product: Schema.optional(Schema.Array(Schema.String)),
   tokens: Schema.optional(Schema.String),
@@ -24,30 +25,25 @@ const DesignConfigFile = Schema.Struct({
 const decodeConfigFile = Schema.decodeUnknownOption(Schema.fromJsonString(DesignConfigFile));
 
 export const DESIGN_CONFIG_FILE = `${DESIGN_STUDIO_FOLDER}/design.json`;
-const HTML_JOURNEYS = `${DESIGN_STUDIO_FOLDER}/journeys`;
-
-export interface JourneyRoot {
-  /** Workspace-relative folder holding one folder per journey. */
-  readonly dir: string;
-  /** Under `design/`, so the studio's site can serve its HTML screens. */
-  readonly served: boolean;
-}
-
 export interface AppPreview {
   /** Shell command that starts the app, run in the project folder. Null: the user starts it. */
   readonly command: string | null;
-  /** Where the server checks that the app answers, as declared. */
+  /** Where the app's dev server answers, as declared. Screens open through the studio's site. */
   readonly origin: string;
-  /** The same origin as screens open it. */
-  readonly screenOrigin: string;
 }
 
 export interface DesignConfig {
-  /** design.json exists: the project's design/ belongs to another studio as well. */
+  /** design.json exists, so init does not write it or the guide again. */
   readonly declared: boolean;
-  readonly roots: ReadonlyArray<JourneyRoot>;
+  /**
+   * The React app `design init` set up (`.` for the project folder). Null when design.json
+   * belongs to another studio, which owns its own runtime.
+   */
+  readonly app: string | null;
+  /** Workspace-relative folders holding one folder per journey. */
+  readonly roots: ReadonlyArray<string>;
   readonly preview: AppPreview | null;
-  /** Folders whose source an app page's text may be written in: app journey roots, then `product`. */
+  /** Folders whose source a screen's text may be written in: journey roots, then `product`. */
   readonly sources: ReadonlyArray<string>;
   /** Workspace-relative design tokens file (W3C format) the inspector offers, or null. */
   readonly tokens: string | null;
@@ -76,33 +72,28 @@ const parseOrigin = (value: string | undefined): URL | null => {
 /** What Design Studio reads from design.json's text (null: the file is missing). */
 export const parseDesignConfig = (text: string | null): DesignConfig => {
   const file = text === null ? Option.none() : decodeConfigFile(text);
-  const roots: Array<JourneyRoot> = [{ dir: HTML_JOURNEYS, served: true }];
+  const roots: Array<string> = [];
   for (const raw of Option.match(file, { onNone: () => [], onSome: (f) => f.screens ?? [] })) {
     const dir = workspaceDir(raw);
-    if (dir === null || roots.some((root) => root.dir === dir)) continue;
-    roots.push({ dir, served: dir.startsWith(`${DESIGN_STUDIO_FOLDER}/`) });
+    if (dir !== null && !roots.includes(dir)) roots.push(dir);
   }
   const declared = Option.getOrUndefined(file)?.preview;
   const origin = parseOrigin(declared?.origin);
   let preview: AppPreview | null = null;
   if (origin !== null) {
-    const screen = new URL(origin.origin);
-    // Desktop previews of remote environments tunnel `localhost`, not 127.0.0.1.
-    if (screen.hostname === "127.0.0.1") screen.hostname = "localhost";
-    preview = {
-      command: declared?.command?.trim() || null,
-      origin: origin.origin,
-      screenOrigin: screen.origin,
-    };
+    preview = { command: declared?.command?.trim() || null, origin: origin.origin };
   }
-  const sources = roots.filter((root) => !root.served).map((root) => root.dir);
+  const sources = [...roots];
   for (const raw of Option.match(file, { onNone: () => [], onSome: (f) => f.product ?? [] })) {
     const dir = workspaceDir(raw);
     if (dir !== null && !sources.includes(dir)) sources.push(dir);
   }
-  const tokens = Option.match(file, { onNone: () => undefined, onSome: (f) => f.tokens });
+  const declaredFile = Option.getOrUndefined(file);
+  const app = declaredFile?.app?.trim();
+  const tokens = declaredFile?.tokens;
   return {
     declared: text !== null,
+    app: app === "." ? "." : app === undefined ? null : workspaceDir(app),
     roots,
     preview,
     sources,

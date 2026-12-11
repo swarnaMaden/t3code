@@ -1,14 +1,11 @@
 import { DesignStyleChanges } from "@t3tools/contracts";
-import { type DefaultTreeAdapterTypes, parse } from "parse5";
 import * as Schema from "effect/Schema";
 
-import { hashSource } from "./textEdit.ts";
-
 /**
- * Style edits from Design Studio's inspector. A change is written as inline style on the one
- * element it was made on: the `style` attribute of an HTML screen's element, or the `style`
- * prop of a JSX element (found by the source location React reports in dev). Only the
- * declarations the inspector offers are accepted, so an edit can't inject other markup.
+ * Style edits from Design Studio's design panel. A change is written as inline style on the one
+ * element it was made on: the `style` prop of a JSX element, found by the source location React
+ * reports in dev. Only the declarations the panel offers are accepted, so an edit can't inject
+ * other code.
  */
 
 const ClassName = Schema.String.check(Schema.isPattern(/^[\w-]{1,100}$/));
@@ -23,16 +20,6 @@ const ClassChanges = Schema.Struct({
 });
 type ClassChanges = typeof ClassChanges.Type;
 
-/** A style edit on an HTML screen element, named like a text edit by its `data-t3-at` offset. */
-export const HtmlStyleEdit = Schema.Struct({
-  path: Schema.String,
-  at: Schema.Int,
-  base: Schema.String,
-  style: DesignStyleChanges,
-  classes: Schema.optional(ClassChanges),
-});
-export type HtmlStyleEdit = typeof HtmlStyleEdit.Type;
-
 /** A style edit on a JSX element: where React says it was written, and its tag as a check. */
 export const JsxStyleEdit = Schema.Struct({
   path: Schema.String,
@@ -46,42 +33,10 @@ export const JsxStyleEdit = Schema.Struct({
 export type JsxStyleEdit = typeof JsxStyleEdit.Type;
 
 /**
- * Why a style edit was refused: the file moved on since the page loaded, the target is gone, its
- * style isn't editable, or its class list isn't plain text (or lacks a class to drop).
+ * Why a style edit was refused: the file moved on since the page loaded, its style isn't
+ * editable, or its class list isn't plain text (or lacks a class to drop).
  */
-export type StyleEditRefusal = "changed" | "not-found" | "unsupported" | "classes";
-
-/** The edited file, plus how far everything after the element moved (for `data-t3-at`). */
-export interface StyleEditResult {
-  readonly source: string;
-  readonly base: string;
-  readonly delta: number;
-}
-
-/** `padding-top: 8px; color: red` → ordered `[property, value]` pairs. */
-const parseDeclarations = (text: string) =>
-  text
-    .split(";")
-    .map((part) => {
-      const colon = part.indexOf(":");
-      return colon === -1
-        ? null
-        : ([part.slice(0, colon).trim().toLowerCase(), part.slice(colon + 1).trim()] as const);
-    })
-    .filter((pair): pair is readonly [string, string] => pair !== null && pair[0] !== "");
-
-/** Set or remove declarations, keeping the others and their order. */
-function mergeDeclarations(
-  current: ReadonlyArray<readonly [string, string]>,
-  changes: DesignStyleChanges,
-) {
-  const next = new Map(current);
-  for (const [property, value] of Object.entries(changes)) {
-    if (value === null) next.delete(property);
-    else next.set(property, value);
-  }
-  return [...next];
-}
+export type StyleEditRefusal = "changed" | "unsupported" | "classes";
 
 /** The class list with the changes made; null when a class to drop isn't in it. */
 function changeClassList(value: string, changes: ClassChanges): string | null {
@@ -93,77 +48,6 @@ function changeClassList(value: string, changes: ClassChanges): string | null {
 
 const hasClassChanges = (changes: ClassChanges | undefined): changes is ClassChanges =>
   changes !== undefined && changes.remove.length + changes.add.length > 0;
-
-type Element = DefaultTreeAdapterTypes.Element;
-
-function findElementAt(source: string, at: number): Element | null {
-  let found: Element | null = null;
-  const visit = (node: DefaultTreeAdapterTypes.ParentNode) => {
-    for (const child of node.childNodes) {
-      if (found) return;
-      if (!("tagName" in child)) continue;
-      if (child.sourceCodeLocation?.startTag?.startOffset === at) {
-        found = child;
-        return;
-      }
-      visit(
-        child.tagName === "template" ? (child as DefaultTreeAdapterTypes.Template).content : child,
-      );
-    }
-  };
-  visit(parse(source, { sourceCodeLocationInfo: true }));
-  return found;
-}
-
-/** The HTML screen with the element's `style` attribute updated (added when missing). */
-export function applyHtmlStyleEdit(
-  original: string,
-  edit: Pick<HtmlStyleEdit, "at" | "base" | "style" | "classes">,
-): StyleEditResult | StyleEditRefusal {
-  if (hashSource(original) !== edit.base) return "changed";
-  const source = hasClassChanges(edit.classes)
-    ? applyHtmlClassChanges(original, edit.at, edit.classes)
-    : original;
-  if (source === "not-found" || source === "classes") return source;
-  const element = findElementAt(source, edit.at);
-  if (!element) return "not-found";
-  const current = element.attrs.find((attribute) => attribute.name === "style")?.value ?? "";
-  const declarations = mergeDeclarations(parseDeclarations(current), edit.style);
-  const value = declarations.map(([property, v]) => `${property}: ${v}`).join("; ");
-  const attribute = value === "" ? "" : `style="${value.replaceAll('"', "&quot;")}"`;
-  const location = element.sourceCodeLocation?.attrs?.["style"];
-  let next: string;
-  if (location) {
-    // Drop the space before the attribute too when it goes away.
-    const from = attribute === "" ? location.startOffset - 1 : location.startOffset;
-    next = source.slice(0, from) + attribute + source.slice(location.endOffset);
-  } else {
-    if (attribute === "") {
-      return { source, base: hashSource(source), delta: source.length - original.length };
-    }
-    // Right after `<tag`, the same place `data-t3-at` is served.
-    const offset = edit.at + 1 + element.tagName.length;
-    next = `${source.slice(0, offset)} ${attribute}${source.slice(offset)}`;
-  }
-  return { source: next, base: hashSource(next), delta: next.length - original.length };
-}
-
-function applyHtmlClassChanges(source: string, at: number, changes: ClassChanges) {
-  const element = findElementAt(source, at);
-  if (!element) return "not-found";
-  const current = element.attrs.find((attribute) => attribute.name === "class");
-  const next = changeClassList(current?.value ?? "", changes);
-  if (next === null) return "classes";
-  const attribute = next === "" ? "" : `class="${next}"`;
-  const location = element.sourceCodeLocation?.attrs?.["class"];
-  if (location) {
-    const from = attribute === "" ? location.startOffset - 1 : location.startOffset;
-    return source.slice(0, from) + attribute + source.slice(location.endOffset);
-  }
-  if (attribute === "") return source;
-  const offset = at + 1 + element.tagName.length;
-  return `${source.slice(0, offset)} ${attribute}${source.slice(offset)}`;
-}
 
 /** `padding-top` → `paddingTop`, the key React's style object uses. */
 const camelCase = (property: string) =>

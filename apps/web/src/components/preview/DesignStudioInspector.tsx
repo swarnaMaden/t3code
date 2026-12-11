@@ -583,13 +583,11 @@ function SelectionControls(props: {
         ) : null}
         {selection.reason ? (
           <p className="rounded-md bg-muted px-2 py-1.5 text-muted-foreground">
-            {selection.reason === "not-in-file"
-              ? gt`A script adds this element, so it isn't in the file. Ask the agent to change it.`
-              : selection.reason === "no-source"
-                ? gt`This page doesn't say where the element is written (only React 18 dev builds do). Ask the agent to change it.`
-                : selection.component
-                  ? gt`${{ component: selection.component }} draws this element and sets its style inside. Ask the agent, or press Esc to select its container.`
-                  : gt`A component draws this element and sets its style inside. Ask the agent, or press Esc to select its container.`}
+            {selection.reason === "no-source"
+              ? gt`This page doesn't say where the element is written (only React 18 dev builds do). Ask the agent to change it.`
+              : selection.component
+                ? gt`${{ component: selection.component }} draws this element and sets its style inside. Ask the agent, or press Esc to select its container.`
+                : gt`A component draws this element and sets its style inside. Ask the agent, or press Esc to select its container.`}
           </p>
         ) : null}
         {!disabled && (selection.locked ?? []).length > 0 ? (

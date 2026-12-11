@@ -1,43 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { applyHtmlStyleEdit, applyJsxStyleEdit } from "./styleEdit.ts";
-import { hashSource } from "./textEdit.ts";
-
-const SCREEN = `<main data-screen="menu">
-  <section class="card">Hi</section>
-  <p style="color: red; padding-top: 4px">Text</p>
-</main>`;
-
-describe("applyHtmlStyleEdit", () => {
-  const base = hashSource(SCREEN);
-  const at = (tag: string) => SCREEN.indexOf(`<${tag}`);
-
-  it("adds a style attribute and reports how far later offsets moved", () => {
-    const result = applyHtmlStyleEdit(SCREEN, {
-      at: at("section"),
-      base,
-      style: { "padding-top": "var(--space-4)" },
-    });
-    if (typeof result === "string") throw new Error(result);
-    expect(result.source).toContain(`<section style="padding-top: var(--space-4)" class="card">`);
-    expect(result.delta).toBe(result.source.length - SCREEN.length);
-    expect(result.base).toBe(hashSource(result.source));
-  });
-
-  it("sets and removes declarations, keeping the others in order", () => {
-    const result = applyHtmlStyleEdit(SCREEN, {
-      at: at("p"),
-      base,
-      style: { color: null, "padding-top": "8px", gap: "4px" },
-    });
-    if (typeof result === "string") throw new Error(result);
-    expect(result.source).toContain(`<p style="padding-top: 8px; gap: 4px">`);
-  });
-
-  it("refuses a file that changed since the page loaded", () => {
-    expect(applyHtmlStyleEdit(SCREEN, { at: at("p"), base: "stale", style: {} })).toBe("changed");
-  });
-});
+import { applyJsxStyleEdit } from "./styleEdit.ts";
 
 const PAGE = `export function Page() {
   return (
@@ -136,17 +99,5 @@ describe("utility classes that force a value", () => {
         classes: { remove: ["row"], add: [] },
       }),
     ).toBe("classes");
-  });
-
-  it("drops the class from an HTML screen", () => {
-    const result = applyHtmlStyleEdit(SCREEN, {
-      at: SCREEN.indexOf("<section"),
-      base: hashSource(SCREEN),
-      style: { "border-radius": "12px" },
-      classes: { remove: ["card"], add: [] },
-    });
-    if (typeof result === "string") throw new Error(result);
-    expect(result.source).toContain(`<section style="border-radius: 12px">Hi</section>`);
-    expect(result.delta).toBe(result.source.length - SCREEN.length);
   });
 });

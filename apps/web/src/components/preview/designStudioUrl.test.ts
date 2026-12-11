@@ -6,12 +6,15 @@ import {
   designEntryUrl,
   designScreenUrl,
   locateDesignUrl,
+  screenCrash,
 } from "./designStudioUrl";
+
+const SITE = "http://localhost:4100";
 
 const studio: DesignStudioState = {
   cwd: "/work",
   initialized: true,
-  origin: "http://localhost:4100",
+  origin: SITE,
   journeys: [
     {
       name: "checkout",
@@ -21,82 +24,58 @@ const studio: DesignStudioState = {
         {
           id: "cart",
           title: null,
-          file: "design/journeys/checkout/cart.html",
-          url: "http://localhost:4100/design/journeys/checkout/cart.html",
-          variants: ["dense"],
+          file: "src/prototype/checkout/cart.tsx",
+          url: `${SITE}/prototype/checkout/cart`,
           states: ["ready", "empty"],
         },
         {
           id: "pay",
           title: null,
-          file: "design/journeys/checkout/pay.html",
-          url: "http://localhost:4100/design/journeys/checkout/pay.html",
-          variants: [],
-          states: [],
-        },
-      ],
-    },
-    {
-      name: "remote-work",
-      title: null,
-      entry: "overview",
-      screens: [
-        {
-          id: "overview",
-          title: "My remote work",
-          file: "app/src/prototype/journeys/remote-work/overview.tsx",
-          url: "http://localhost:3000/attendance/prototype/remote-work/overview",
-          variants: [],
+          file: "src/prototype/checkout/pay.tsx",
+          url: `${SITE}/prototype/checkout/pay`,
           states: [],
         },
       ],
     },
   ],
+  roles: ["member", "admin"],
+  crashes: [{ path: "/prototype/checkout/cart", source: "react", message: "boom", file: null }],
 };
 
 describe("designStudioUrl", () => {
-  it("locates a variant screen with its state, theme and edit mode, and round-trips it", () => {
-    const url =
-      "http://localhost:4100/design/journeys/checkout/cart--dense.html?state=empty&theme=dark&edit=session-0123456789abcdef";
+  it("locates a screen with its state, role, theme and edit mode, and round-trips it", () => {
+    const url = `${SITE}/prototype/checkout/cart?state=empty&as=admin&theme=dark&edit=session-0123456789abcdef`;
     const location = locateDesignUrl(studio, url);
     expect(location).toMatchObject({
       view: "screen",
-      variant: "dense",
       state: "empty",
+      role: "admin",
       theme: "dark",
       edit: "session-0123456789abcdef",
     });
     if (location?.view !== "screen") throw new Error("expected a screen");
     expect(location.screen.id).toBe("cart");
     expect(designScreenUrl(studio, location)).toBe(url);
+    expect(screenCrash(studio, location.screen)?.message).toBe("boom");
   });
 
-  it("locates a screen of the project's app by its route, on the app's origin", () => {
-    const url = "http://localhost:3000/attendance/prototype/remote-work/overview?state=empty";
-    const location = locateDesignUrl(studio, url);
-    if (location?.view !== "screen") throw new Error("expected a screen");
-    expect(location.screen.id).toBe("overview");
-    expect(location).toMatchObject({ variant: null, state: "empty" });
-    expect(designScreenUrl(studio, location)).toBe(url);
-
-    // Editing opens it on the studio's origin, which forwards to the app; off goes back.
-    const editing = designScreenUrl(studio, { ...location, edit: "session-0123456789abcdef" });
-    expect(editing).toBe(
-      "http://localhost:4100/attendance/prototype/remote-work/overview?state=empty&edit=session-0123456789abcdef",
-    );
-    const located = locateDesignUrl(studio, editing);
-    expect(located).toMatchObject({
-      view: "screen",
-      edit: "session-0123456789abcdef",
-      state: "empty",
-    });
-    if (located?.view !== "screen") throw new Error("expected a screen");
-    expect(located.screen.id).toBe("overview");
-    expect(designScreenUrl(studio, { ...located, edit: null })).toBe(url);
+  it("spells out the default state and role, which StudioRoot cannot tell", () => {
+    expect(designEntryUrl(studio)).toBe(`${SITE}/prototype/checkout/pay?as=member`);
+    const cart = studio.journeys[0]!.screens[0]!;
+    expect(
+      designScreenUrl(studio, {
+        screen: cart,
+        state: null,
+        role: null,
+        theme: "light",
+        edit: null,
+      }),
+    ).toBe(`${SITE}/prototype/checkout/cart?state=ready&as=member&theme=light`);
+    expect(designEntryUrl({ ...studio, journeys: [] })).toBeNull();
   });
 
   it("locates the board and a comparison, and round-trips them", () => {
-    const board = "http://localhost:4100/__studio/board";
+    const board = `${SITE}/__studio/board`;
     expect(locateDesignUrl(studio, board)).toEqual({
       view: "board",
       compare: null,
@@ -113,20 +92,8 @@ describe("designStudioUrl", () => {
     expect(designBoardUrl(studio, location)).toBe(compare);
   });
 
-  it("ignores other origins, unknown files, and lookalike origins", () => {
-    expect(
-      locateDesignUrl(studio, "http://localhost:3000/design/journeys/checkout/cart.html"),
-    ).toBeNull();
-    expect(
-      locateDesignUrl(studio, "http://localhost:41000/design/journeys/checkout/cart.html"),
-    ).toBeNull();
-    expect(
-      locateDesignUrl(studio, "http://localhost:4100/design/journeys/checkout/gone.html"),
-    ).toBeNull();
-  });
-
-  it("opens the first journey at its entry screen", () => {
-    expect(designEntryUrl(studio)).toBe("http://localhost:4100/design/journeys/checkout/pay.html");
-    expect(designEntryUrl({ ...studio, journeys: [] })).toBeNull();
+  it("ignores other origins and unknown paths", () => {
+    expect(locateDesignUrl(studio, "http://localhost:3000/prototype/checkout/cart")).toBeNull();
+    expect(locateDesignUrl(studio, `${SITE}/prototype/checkout/gone`)).toBeNull();
   });
 });

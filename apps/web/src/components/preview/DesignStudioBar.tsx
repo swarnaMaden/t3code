@@ -1,4 +1,5 @@
 import {
+  type DesignCrash,
   type EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
   type PreviewViewportSetting,
@@ -16,9 +17,11 @@ import {
   SmartphoneIcon,
   SunIcon,
   TabletIcon,
+  WrenchIcon,
 } from "lucide-react";
 
 import { useDesignStudioState } from "../../state/designStudio";
+import { Button } from "../ui/button";
 import {
   Select,
   SelectGroup,
@@ -34,6 +37,7 @@ import {
   DESIGN_FRAMES,
   DESIGN_THEMES,
   type DesignFrame,
+  type DesignScreenLocation,
   type DesignScreenRef,
   type DesignTheme,
   designBoardUrl,
@@ -42,6 +46,7 @@ import {
   findScreen,
   locateDesignUrl,
   newEditSession,
+  screenCrash,
   screenKey,
 } from "./designStudioUrl";
 
@@ -71,12 +76,11 @@ const FRAME_OF_VIEWPORT: Record<ViewportId, DesignFrame> = {
 const VIEWS = ["screen", "board", "compare"] as const;
 type View = (typeof VIEWS)[number];
 
-const DEFAULT_VARIANT = "\u0000default";
-
 /**
  * Controls for Design Studio, shown above the preview while the tab is on one of its pages:
- * view (one screen, the board, or one screen's variants and states side by side), screen,
- * variant, state, theme and size. Everything else (pick, comment) is the preview's own.
+ * view (one screen, the board, or one screen's states side by side), screen, state, role,
+ * theme and size, and "Fix with agent" while the screen is crashed. Everything else (pick,
+ * comment) is the preview's own.
  */
 export function DesignStudioBar(props: {
   readonly environmentId: EnvironmentId;
@@ -85,6 +89,8 @@ export function DesignStudioBar(props: {
   readonly viewport: PreviewViewportSetting;
   readonly onNavigate: (url: string) => void;
   readonly onViewport: (setting: PreviewViewportSetting) => void;
+  /** Hands a crashed screen to the agent; missing where the composer can't take it. */
+  readonly onFixCrash?: ((crash: DesignCrash, location: DesignScreenLocation) => void) | undefined;
 }) {
   const gt = useGT();
   const studio = useDesignStudioState(props.environmentId, props.workspaceRoot);
@@ -98,14 +104,20 @@ export function DesignStudioBar(props: {
     location.view === "board"
       ? location.frame
       : FRAME_OF_VIEWPORT[viewportId(props.viewport) ?? "fill"];
-  const canCompare =
-    current !== null && (current.screen.variants.length > 0 || current.screen.states.length > 1);
+  const canCompare = current !== null && current.screen.states.length > 1;
+  const crash = location.view === "screen" ? screenCrash(studio, location.screen) : null;
 
   // Edit mode, and its session, stay on while moving between screens.
   const edit = location.view === "screen" ? location.edit : null;
   const openScreen = (ref: DesignScreenRef) =>
     props.onNavigate(
-      designScreenUrl(studio, { screen: ref.screen, variant: null, state: null, theme, edit }),
+      designScreenUrl(studio, {
+        screen: ref.screen,
+        state: null,
+        role: location.view === "screen" ? location.role : null,
+        theme,
+        edit,
+      }),
     );
   const openBoard = (next: {
     readonly compare: DesignScreenRef | null;
@@ -122,7 +134,7 @@ export function DesignStudioBar(props: {
   const viewLabels: Record<View, string> = {
     screen: gt`One screen`,
     board: gt`All screens`,
-    compare: gt`Compare variants and states`,
+    compare: gt`Compare states`,
   };
   const themeIcons: Record<DesignTheme, typeof SunIcon> = {
     system: MonitorIcon,
@@ -220,27 +232,6 @@ export function DesignStudioBar(props: {
         </SelectPopup>
       </Select>
 
-      {location.view === "screen" && location.screen.variants.length > 0 ? (
-        <Select
-          value={location.variant ?? DEFAULT_VARIANT}
-          onValueChange={(value) =>
-            goScreen({ variant: value === DEFAULT_VARIANT || value === null ? null : value })
-          }
-        >
-          <SelectTrigger size="compact" aria-label={gt`Variant`} className="w-auto min-w-0">
-            <SelectValue>{location.variant ?? gt`Default`}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup alignItemWithTrigger={false}>
-            <SelectItem value={DEFAULT_VARIANT}>{gt`Default`}</SelectItem>
-            {location.screen.variants.map((variant) => (
-              <SelectItem key={variant} value={variant}>
-                {variant}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      ) : null}
-
       {location.view === "screen" && location.screen.states.length > 0 ? (
         <Select
           value={location.state ?? location.screen.states[0] ?? null}
@@ -259,7 +250,40 @@ export function DesignStudioBar(props: {
         </Select>
       ) : null}
 
+      {location.view === "screen" && studio.roles.length > 0 ? (
+        <Select
+          value={location.role ?? studio.roles[0] ?? null}
+          onValueChange={(value) => goScreen({ role: value })}
+        >
+          <SelectTrigger
+            size="compact"
+            aria-label={gt({ context: "mocked user the prototype is viewed as" })`Role`}
+            className="w-auto min-w-0"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup alignItemWithTrigger={false}>
+            {studio.roles.map((role) => (
+              <SelectItem key={role} value={role}>
+                {role}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      ) : null}
+
       <div className="ms-auto flex shrink-0 items-center gap-1.5">
+        {crash && location.view === "screen" && props.onFixCrash ? (
+          <Button
+            size="compact"
+            variant="destructive-outline"
+            onClick={() => props.onFixCrash?.(crash, location)}
+            title={gt`This screen crashed. Add the error to the message for the agent.`}
+          >
+            <WrenchIcon />
+            {gt`Fix with agent`}
+          </Button>
+        ) : null}
         {location.view === "screen" ? (
           <ToggleButton
             size="compact"
