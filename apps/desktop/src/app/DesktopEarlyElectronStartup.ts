@@ -30,8 +30,24 @@ export interface EarlyLinuxElectronOptions {
   readonly passwordStore: LinuxPasswordStoreSwitch | null;
 }
 
-export const resolveLinuxDesktopEntryName = (isDevelopment: boolean): string =>
-  isDevelopment ? "com.t3tools.T3Code.Development.desktop" : "com.t3tools.T3Code.desktop";
+/**
+ * `T3CODE_DESKTOP_PROFILE` runs a second packaged app (e.g. a fork build) beside the installed one:
+ * its own Electron profile and desktop entry, and it never claims the `t3code://` handler.
+ */
+export const resolveDesktopProfile = (value: string | undefined): string | null => {
+  const profile = trimNonEmpty(value);
+  return profile === null ? null : profile.replace(/[^A-Za-z0-9_-]/g, "-");
+};
+
+export const resolveLinuxDesktopEntryName = (
+  isDevelopment: boolean,
+  profile: string | null = null,
+): string =>
+  isDevelopment
+    ? "com.t3tools.T3Code.Development.desktop"
+    : profile === null
+      ? "com.t3tools.T3Code.desktop"
+      : `com.t3tools.T3Code.${profile}.desktop`;
 
 const trimNonEmpty = (value: string | undefined): string | null => {
   const trimmed = value?.trim();
@@ -145,7 +161,10 @@ export function resolveEarlyLinuxElectronOptions(
   const isDevelopment = isDevelopmentEnvironment(input.env);
   return {
     isDevelopment,
-    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
+    linuxDesktopEntryName: resolveLinuxDesktopEntryName(
+      isDevelopment,
+      resolveDesktopProfile(input.env.T3CODE_DESKTOP_PROFILE),
+    ),
     passwordStore: resolveLinuxPasswordStoreSwitch({
       preference,
       env: input.env,

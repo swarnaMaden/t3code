@@ -41,6 +41,20 @@ it.effect.each(["t3code", "T3 Code (Alpha)"])(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect(
+  "gives a named profile its own Electron profile, so it runs beside the installed app",
+  () =>
+    Effect.gen(function* () {
+      const userDataPath = yield* resolveUserDataPath({
+        appDataDirectory: "/home/user/.config",
+        isDevelopment: false,
+        platform: "linux",
+        profile: "fork",
+      });
+      assert.equal(userDataPath, "/home/user/.config/t3code-v2-fork");
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 const gpuCacheDirectories = [
   "GPUCache",
   "GrShaderCache",
