@@ -1,5 +1,6 @@
 import { createClerkBridge } from "@clerk/electron";
 import * as NodeURL from "node:url";
+import * as Electron from "electron";
 import { storage } from "@clerk/electron/storage";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -85,7 +86,23 @@ export const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHos
     : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
 );
 
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function createDesktopClerkBridge(
+  tokenDirectory: string,
+  isDevelopment: boolean,
+  profile: string | null,
+) {
+  if (!profile) return createClerkBridgeFor(tokenDirectory, isDevelopment);
+  // The bridge always claims the scheme; a profile app must leave it to the installed one.
+  const setAsDefaultProtocolClient = Electron.app.setAsDefaultProtocolClient;
+  Electron.app.setAsDefaultProtocolClient = () => false;
+  try {
+    return createClerkBridgeFor(tokenDirectory, isDevelopment);
+  } finally {
+    Electron.app.setAsDefaultProtocolClient = setAsDefaultProtocolClient;
+  }
+}
+
+function createClerkBridgeFor(tokenDirectory: string, isDevelopment: boolean) {
   return createClerkBridge({
     storage: storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,
@@ -142,6 +159,7 @@ export const make = Effect.gen(function* () {
         createDesktopClerkBridge(
           path.resolve(environment.stateDir, "clerk"),
           environment.isDevelopment,
+          environment.profile,
         ),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({
