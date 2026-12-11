@@ -372,7 +372,14 @@ import {
   PreviewAdjustInput,
   PreviewSessionSnapshot,
 } from "./preview.ts";
-import { DesignStudioError, DesignStudioInput, DesignStudioState } from "./designStudio.ts";
+import {
+  DesignInspectCommandInput,
+  DesignInspectEvent,
+  DesignInspectInput,
+  DesignStudioError,
+  DesignStudioInput,
+  DesignStudioState,
+} from "./designStudio.ts";
 import {
   DeviceActionInput,
   DeviceCloseInput,
@@ -604,6 +611,8 @@ export const WS_METHODS = {
   previewOpen: "preview.open",
   designStudioSubscribe: "designStudio.subscribe",
   designStudioInit: "designStudio.init",
+  designStudioInspect: "designStudio.inspect",
+  designStudioInspectCommand: "designStudio.inspectCommand",
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
   previewClose: "preview.close",
@@ -2179,6 +2188,20 @@ const WsDesignStudioInitRpc = Rpc.make(WS_METHODS.designStudioInit, {
   error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
 });
 
+// Streams what an edit session's screen reports: the selected element and its tokens.
+const WsDesignStudioInspectRpc = Rpc.make(WS_METHODS.designStudioInspect, {
+  payload: DesignInspectInput,
+  success: DesignInspectEvent,
+  error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+// Sends one inspector command to an edit session's screen.
+const WsDesignStudioInspectCommandRpc = Rpc.make(WS_METHODS.designStudioInspectCommand, {
+  payload: DesignInspectCommandInput,
+  error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2933,6 +2956,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewOpenRpc,
   WsDesignStudioSubscribeRpc,
   WsDesignStudioInitRpc,
+  WsDesignStudioInspectRpc,
+  WsDesignStudioInspectCommandRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
   WsPreviewCloseRpc,

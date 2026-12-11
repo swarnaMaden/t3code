@@ -10,6 +10,7 @@ export const STUDIO_BRIDGE_JS = String.raw`/* studio-bridge: written by T3 Code'
  *   reads   data-go, data-screen, data-states, data-bind, named form controls
  *   reads   ?state= ?variant= ?theme=  ->  data-state / data-variant / data-theme on <html>
  *   exposes window.studio.{go, apply, data, screen, set} and the "studio:state" event
+ *   asks    window.studio.keeps(change), when set, before reloading for a change
  * Live reload: when served by the studio, a CSS change swaps stylesheets in place and a change
  * to the open screen reloads it, keeping scroll. A framed screen gets changes from its board.
  */
@@ -103,7 +104,8 @@ export const STUDIO_BRIDGE_JS = String.raw`/* studio-bridge: written by T3 Code'
         u.searchParams.set("v", Date.now().toString(36));
         link.href = u.href;
       });
-    } else if (change.kind === "page" && change.path === location.pathname) {
+    } else if (change.kind === "page" && change.path === location.pathname &&
+        !(window.studio.keeps && window.studio.keeps(change))) {
       sessionStorage.setItem(SCROLL, String(scrollY));
       location.reload();
     }
@@ -290,6 +292,9 @@ This folder holds clickable HTML prototypes, shown live in T3 Code's Design Stud
 A preview URL path is the file's path in the project:
 \`http://localhost:<port>/design/journeys/x/list.html\` is \`design/journeys/x/list.html\`.
 Edit that file; the open preview reloads by itself. Look at the result before you finish.
+
+Inline \`style\` attributes are the designer's hand edits from the Design panel. Keep their values;
+when you restructure, carry them over (or into shared CSS when asked).
 `;
 
 export const EXAMPLE_JOURNEY_JSON = `{
@@ -349,125 +354,3 @@ html[data-state="empty"] [data-when~="empty"], html[data-state="ready"] [data-wh
 
 /** Claude Code reads nested CLAUDE.md files, not AGENTS.md; this imports the same guide. */
 export const DESIGN_CLAUDE_MD = "@AGENTS.md\n";
-
-/**
- * The text editor, served at `/__studio/edit.js` from memory. The site adds its tag to a screen
- * served with `?edit`: with the file's hash in `data-base` for HTML, `data-app` for an app page,
- * whose text the site finds in the source. Click a text element to change it; Enter or leaving
- * it saves, Escape cancels. Links and `data-go` don't navigate while editing.
- */
-export const STUDIO_EDITOR_JS = String.raw`(function () {
-  var tag = document.currentScript;
-  var base = tag && tag.dataset.base;
-  var app = tag && tag.hasAttribute("data-app");
-  if (!base && !app) return;
-  var SKIP = ["SCRIPT", "STYLE", "TEMPLATE", "TEXTAREA", "TITLE", "NOSCRIPT"];
-  var style = document.createElement("style");
-  style.textContent =
-    "[data-t3-hover]{outline:2px dashed #3b82f6;outline-offset:2px;cursor:text}" +
-    "[data-t3-editing]{outline:2px solid #3b82f6;outline-offset:2px;cursor:text}" +
-    "#t3-edit-toast{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;" +
-    "padding:6px 12px;border-radius:6px;background:#111;color:#fff;font:13px system-ui;display:none}";
-  document.head.appendChild(style);
-  var toast = document.createElement("div");
-  toast.id = "t3-edit-toast";
-  document.body.appendChild(toast);
-  function say(text) {
-    toast.textContent = text;
-    toast.style.display = "block";
-    setTimeout(function () { toast.style.display = "none"; }, 3000);
-  }
-
-  // Editable: holds only text, the bridge doesn't fill it, and on HTML it has a source offset.
-  function editableAt(node) {
-    var el = !(node instanceof Element) ? null : app ? node : node.closest("[data-t3-at]");
-    if (!el || el === toast || SKIP.indexOf(el.tagName) !== -1 || el.closest("[data-bind]")) return null;
-    if (!el.firstChild || !el.textContent.trim()) return null;
-    for (var c = el.firstChild; c; c = c.nextSibling) if (c.nodeType !== 3) return null;
-    return el;
-  }
-
-  var hovered = null;
-  var editing = null;
-  var original = "";
-  document.addEventListener("mouseover", function (e) {
-    var el = editing ? null : editableAt(e.target);
-    if (hovered && hovered !== el) hovered.removeAttribute("data-t3-hover");
-    hovered = el;
-    if (el) el.setAttribute("data-t3-hover", "");
-  });
-
-  function reload() {
-    sessionStorage.setItem("studio.scroll", String(scrollY));
-    location.reload();
-  }
-
-  function stop(save) {
-    var el = editing;
-    if (!el) return;
-    editing = null;
-    el.removeAttribute("contenteditable");
-    el.removeAttribute("data-t3-editing");
-    var text = el.textContent;
-    // React owns an app page's text nodes: put the text back in them, never in new ones.
-    function restore() {
-      if (el.textContent === original) return;
-      if (app && el.firstChild && el.firstChild === el.lastChild) el.firstChild.data = original;
-      else el.textContent = original;
-    }
-    if (!save || text.trim() === original.trim()) return restore();
-    var edit = app
-      ? { path: location.pathname, from: original, text: text }
-      : { path: location.pathname, at: Number(el.getAttribute("data-t3-at")), base: base, text: text };
-    fetch("/__studio/edit", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(edit),
-    }).then(function (r) {
-      // On success the file watcher reloads an HTML screen; the dev server updates an app page.
-      if (r.ok) return;
-      if (r.status === 409) return reload();
-      restore();
-      return r.text().then(say);
-    }, function () {
-      restore();
-      say("Could not reach the studio.");
-    });
-  }
-
-  function start(el) {
-    if (hovered) hovered.removeAttribute("data-t3-hover");
-    hovered = null;
-    editing = el;
-    original = el.textContent;
-    el.setAttribute("data-t3-editing", "");
-    el.setAttribute("contenteditable", "plaintext-only");
-    el.focus();
-    var range = document.createRange();
-    range.selectNodeContents(el);
-    var selection = getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-
-  // Capture on window runs before the bridge's data-go handler on document.
-  // Clicks inside the edited element are stopped too: Space in a <button> fires one.
-  addEventListener("click", function (e) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (editing && editing.contains(e.target)) return;
-    if (editing) stop(true);
-    var el = editableAt(e.target);
-    if (el) start(el);
-  }, true);
-  addEventListener("submit", function (e) { e.preventDefault(); e.stopPropagation(); }, true);
-  addEventListener("focusout", function (e) { if (editing && e.target === editing) stop(true); }, true);
-  addEventListener("keydown", function (e) {
-    if (!editing) return;
-    if (e.key === "Escape") { e.preventDefault(); stop(false); }
-    else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); stop(true); }
-    // In a <button>, Space presses it instead of typing.
-    else if (e.key === " ") { e.preventDefault(); document.execCommand("insertText", false, " "); }
-  }, true);
-})();
-`;

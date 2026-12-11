@@ -1,5 +1,7 @@
 import type { DesignJourney, DesignScreen, DesignStudioState } from "@t3tools/contracts";
 
+import { randomUUID } from "~/lib/utils";
+
 export const DESIGN_THEMES = ["system", "light", "dark"] as const;
 export type DesignTheme = (typeof DESIGN_THEMES)[number];
 
@@ -18,8 +20,11 @@ export interface DesignScreenLocation extends DesignScreenRef {
   readonly variant: string | null;
   readonly state: string | null;
   readonly theme: DesignTheme;
-  /** Edit mode: click text on the screen to change it in the file. */
-  readonly edit: boolean;
+  /**
+   * Edit mode's session: select elements on the screen and change their text and style, with
+   * the design panel talking to the screen through this session. Null when not editing.
+   */
+  readonly edit: string | null;
 }
 
 /** The board: every screen, or with `compare`, one screen's variants and states. */
@@ -104,7 +109,7 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
         variant,
         state: parsed.searchParams.get("state"),
         theme,
-        edit: parsed.searchParams.has("edit"),
+        edit: parsed.searchParams.get("edit") || null,
       };
     }
   }
@@ -118,7 +123,10 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
   return search ? `${base}?${search}` : base;
 };
 
-/** The URL for a screen; the bridge reads `state` and `theme`, the site reads `edit`. */
+/** A new edit session for `?edit=`, named at random so only its own panel reaches the screen. */
+export const newEditSession = () => randomUUID();
+
+/** The URL for a screen; the bridge reads `state` and `theme`, the site and editor read `edit`. */
 export function designScreenUrl(
   studio: DesignStudioState,
   target: {
@@ -126,16 +134,16 @@ export function designScreenUrl(
     readonly variant: string | null;
     readonly state: string | null;
     readonly theme: DesignTheme;
-    readonly edit: boolean;
+    readonly edit: string | null;
   },
 ): string {
   const base =
-    (target.edit ? appEditUrl(studio, target.screen) : null) ??
+    (target.edit !== null ? appEditUrl(studio, target.screen) : null) ??
     variantUrl(target.screen, target.variant);
   return withQuery(base, [
     ["state", target.state],
     ["theme", target.theme === "system" ? null : target.theme],
-    ["edit", target.edit ? "1" : null],
+    ["edit", target.edit],
   ]);
 }
 
@@ -161,6 +169,6 @@ export function designEntryUrl(studio: DesignStudioState): string | null {
   const screen =
     journey?.screens.find((candidate) => candidate.id === journey.entry) ?? journey?.screens[0];
   return screen
-    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system", edit: false })
+    ? designScreenUrl(studio, { screen, variant: null, state: null, theme: "system", edit: null })
     : null;
 }

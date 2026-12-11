@@ -6,6 +6,9 @@ import * as NodePath from "node:path";
 
 import {
   DESIGN_STUDIO_FOLDER,
+  DesignEditSession,
+  type DesignInspectCommand,
+  DesignInspectEvent,
   type DesignScreen,
   DesignStudioError,
   type DesignStudioState,
@@ -14,24 +17,30 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { STUDIO_BOARD_HTML, STUDIO_EDITOR_JS } from "./templates.ts";
+import { flattenTokens } from "./designTokens.ts";
+import { STUDIO_EDITOR_JS } from "./editor.ts";
+import { HtmlStyleEdit, JsxStyleEdit, applyHtmlStyleEdit, applyJsxStyleEdit } from "./styleEdit.ts";
+import { STUDIO_BOARD_HTML } from "./templates.ts";
 import {
   AppTextEdit,
   TextEdit,
   annotateScreen,
   applyTextEdit,
   findSourceText,
+  hashSource,
   replaceSourceText,
   type SourceText,
 } from "./textEdit.ts";
 
 /**
  * What a screen does on a change: swap stylesheets, reload if it is the changed page, or nothing.
- * `state` tells boards the list of screens changed; screens ignore it.
+ * `state` tells boards the list of screens changed; screens ignore it. A page change carries the
+ * file's new hash, so a screen in edit mode skips the reload its own edit caused.
  */
 export type DesignChange = {
   readonly kind: "css" | "page" | "state" | "other";
   readonly path: string;
+  readonly hash?: string;
 };
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
@@ -132,6 +141,9 @@ const readBody = (request: NodeHttp.IncomingMessage, limit: number) =>
 const decodeEdit = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Union([TextEdit, AppTextEdit])),
 );
+const decodeStyleEdit = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Union([HtmlStyleEdit, JsxStyleEdit])),
+);
 
 /** The app a site forwards its other paths to, and the folders its pages' text may be written in. */
 export interface AppTarget {
@@ -175,6 +187,12 @@ const listSources = async (cwd: string, folders: ReadonlyArray<string>) => {
 
 type Reply = (status: number, message: string) => void;
 
+/** After an edit to an HTML screen: its new hash, and how far later `data-t3-at` offsets moved. */
+const replySaved = (response: NodeHttp.ServerResponse, saved: { base: string; delta: number }) =>
+  response
+    .writeHead(200, { "content-type": "application/json; charset=utf-8" })
+    .end(JSON.stringify(saved));
+
 /**
  * An app page's text edit: the text is looked up in the screen's source, then in the app's other
  * source folders, and replaced only where it is written exactly once. Vite's HMR shows the change.
@@ -217,47 +235,182 @@ const editAppText = async (
   reply(200, "Saved");
 };
 
+interface SiteFiles {
+  readonly cwd: string;
+  readonly designRoot: string;
+}
+
+interface Current {
+  readonly app: AppTarget | null;
+  readonly screens: ReadonlyArray<DesignScreen>;
+  /** Workspace-relative tokens file from design.json. */
+  readonly tokens: string | null;
+}
+
+/** The app screen served at this path, when the site forwards to an app. */
+const appScreen = (current: Current, path: string) =>
+  current.app
+    ? (current.screens.find(
+        (candidate) => !isHtml(candidate.file) && new URL(candidate.url).pathname === path,
+      ) ?? null)
+    : null;
+
 /**
- * `POST /__studio/edit`: one text edit from the editor. Only from the site's own pages: the
- * Origin must be this host, and a JSON body makes any other origin's request need a CORS
- * preflight, which this server never grants. The file watcher reloads an HTML screen after the
- * write; an app page updates through its dev server.
+ * Reads one JSON edit posted by the editor, or replies and returns null. Only from the site's
+ * own pages: the Origin must be this host, and a JSON body makes any other origin's request
+ * need a CORS preflight, which this server never grants.
  */
-const handleEdit = async (
-  site: { readonly cwd: string; readonly designRoot: string },
-  current: { readonly app: AppTarget | null; readonly screens: ReadonlyArray<DesignScreen> },
+const readEdit = async <A>(
   request: NodeHttp.IncomingMessage,
-  response: NodeHttp.ServerResponse,
+  reply: Reply,
+  decode: (body: string) => Option.Option<A>,
 ) => {
-  const reply: Reply = (status, message) =>
-    response.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(message);
   if (
     request.headers.origin !== `http://${request.headers.host}` ||
     !request.headers["content-type"]?.startsWith("application/json")
   ) {
-    return reply(403, "Forbidden");
+    reply(403, "Forbidden");
+    return null;
   }
   const body = await readBody(request, 64 * 1024);
-  const decoded = body === null ? Option.none() : decodeEdit(body);
-  if (Option.isNone(decoded)) return reply(400, "Bad edit");
-  const edit = decoded.value;
+  const decoded = body === null ? Option.none() : decode(body);
+  if (Option.isNone(decoded)) {
+    reply(400, "Bad edit");
+    return null;
+  }
+  return decoded.value;
+};
+
+const textReply =
+  (response: NodeHttp.ServerResponse): Reply =>
+  (status, message) =>
+    response.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(message);
+
+/**
+ * `POST /__studio/edit`: one text edit from the editor. The file watcher tells other open
+ * views of an HTML screen; an app page updates through its dev server.
+ */
+const handleEdit = async (
+  site: SiteFiles,
+  current: Current,
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+) => {
+  const reply = textReply(response);
+  const edit = await readEdit(request, reply, decodeEdit);
+  if (edit === null) return;
   try {
     if (!("at" in edit)) {
-      const screen = current.screens.find(
-        (candidate) => !isHtml(candidate.file) && new URL(candidate.url).pathname === edit.path,
-      );
+      const screen = appScreen(current, edit.path);
       if (!current.app || !screen) return reply(404, "This page is not a Design Studio screen.");
       return await editAppText(site.cwd, current.app, screen, edit, reply);
     }
     const real = await resolveDesignFile(site.cwd, site.designRoot, edit.path);
     if (!real || !isHtml(real)) return reply(404, "Not found");
-    const next = applyTextEdit(await NodeFSP.readFile(real, "utf8"), edit);
+    const source = await NodeFSP.readFile(real, "utf8");
+    const next = applyTextEdit(source, edit);
     if (next === "changed") return reply(409, "The screen changed since it loaded.");
     if (next === "not-text") return reply(422, "Only plain text can be edited here.");
     await replaceFile(real, next);
-    reply(200, "Saved");
+    replySaved(response, { base: hashSource(next), delta: next.length - source.length });
   } catch {
     reply(500, "Could not save the edit.");
+  }
+};
+
+/**
+ * The workspace-relative path of a JSX file an app page's element was written in, when the
+ * studio may write it: the screen's own file or one under the app's source folders.
+ */
+const writableAppSource = async (
+  cwd: string,
+  app: AppTarget,
+  screen: DesignScreen,
+  file: string,
+) => {
+  const real = await resolveWorkspaceFile(cwd, file);
+  if (real === null || !SOURCE_FILE.test(real)) return null;
+  const relative = NodePath.relative(cwd, real).split(NodePath.sep).join("/");
+  if (/(^|\/)node_modules\//.test(relative)) return null;
+  const allowed =
+    relative === screen.file ||
+    app.sources.some((folder) => relative.startsWith(`${folder.replace(/\/+$/, "")}/`));
+  return allowed ? { real, relative } : null;
+};
+
+const CLASSES_REFUSED =
+  "A class forces this value with !important, and the class list is computed, so the studio can't drop it. Ask the agent.";
+
+/**
+ * `POST /__studio/style`: one style edit from the inspector, written as inline style on the
+ * element. An HTML screen replies with its new hash, as a text edit does.
+ */
+const handleStyleEdit = async (
+  site: SiteFiles,
+  current: Current,
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+) => {
+  const reply = textReply(response);
+  const edit = await readEdit(request, reply, decodeStyleEdit);
+  if (edit === null) return;
+  try {
+    if ("file" in edit) {
+      const screen = appScreen(current, edit.path);
+      if (!current.app || !screen) return reply(404, "This page is not a Design Studio screen.");
+      const target = await writableAppSource(site.cwd, current.app, screen, edit.file);
+      if (!target) {
+        return reply(
+          422,
+          "This element is written outside the app's source. Ask the agent to change it.",
+        );
+      }
+      const next = applyJsxStyleEdit(await NodeFSP.readFile(target.real, "utf8"), edit);
+      if (next === "changed") return reply(409, `${target.relative} changed. Reload to edit.`);
+      if (next === "classes") return reply(422, CLASSES_REFUSED);
+      if (next !== "not-found" && next !== "unsupported") {
+        await replaceFile(target.real, next);
+        return reply(200, "Saved");
+      }
+      return reply(
+        422,
+        "This element's style is written in a way the studio can't edit. Ask the agent.",
+      );
+    }
+    const real = await resolveDesignFile(site.cwd, site.designRoot, edit.path);
+    if (!real || !isHtml(real)) return reply(404, "Not found");
+    const result = applyHtmlStyleEdit(await NodeFSP.readFile(real, "utf8"), edit);
+    if (result === "changed") return reply(409, "The screen changed since it loaded.");
+    if (result === "classes") return reply(422, CLASSES_REFUSED);
+    if (typeof result === "string") return reply(422, "This element can't be styled here.");
+    await replaceFile(real, result.source);
+    replySaved(response, { base: result.base, delta: result.delta });
+  } catch {
+    reply(500, "Could not save the edit.");
+  }
+};
+
+/**
+ * One edit session: the screen's open event streams, the panels listening, and the latest
+ * tokens and selection the screen reported, replayed to a panel that subscribes later.
+ */
+interface InspectSession {
+  readonly screens: Set<NodeHttp.ServerResponse>;
+  readonly panels: Set<(event: DesignInspectEvent) => void>;
+  readonly latest: Map<DesignInspectEvent["type"], DesignInspectEvent>;
+}
+
+const decodeInspectEvent = Schema.decodeUnknownOption(Schema.fromJsonString(DesignInspectEvent));
+const isEditSession = Schema.is(DesignEditSession);
+
+/** `GET /__studio/tokens.json`: design.json's tokens, flattened; `[]` without any. */
+const readTokens = async (cwd: string, tokens: string | null) => {
+  const real = tokens === null ? null : await resolveWorkspaceFile(cwd, tokens);
+  if (real === null) return [];
+  try {
+    return flattenTokens(JSON.parse(await NodeFSP.readFile(real, "utf8")));
+  } catch {
+    return [];
   }
 };
 
@@ -346,12 +499,15 @@ const proxyUpgrade = (
 const STATE_PATH = "/__studio/state.json";
 const EDITOR_PATH = "/__studio/edit.js";
 const EDIT_PATH = "/__studio/edit";
+const STYLE_PATH = "/__studio/style";
+const TOKENS_PATH = "/__studio/tokens.json";
+/** The screen's half of an edit session: `GET …/events` for commands, `POST` for what it reports. */
+const INSPECT_PATH = "/__studio/inspect";
 
 /**
  * Serves `<cwd>/design/` on a loopback port; URL paths equal workspace-relative paths. Other
- * paths go to the app design.json declares, so its pages can be edited here too.
- * `broadcast` tells open screens about a change (SSE); `publish` sets what the board lists.
- * `?edit` adds the text editor to a screen, which saves through `POST /__studio/edit`.
+ * paths go to the app design.json declares. `?edit` adds the editor to a screen, which saves
+ * through `POST /__studio/edit` (text) and `POST /__studio/style` (inspector).
  */
 export const designSite = (cwd: string) =>
   Effect.acquireRelease(
@@ -362,14 +518,52 @@ export const designSite = (cwd: string) =>
         const designRoot = NodePath.join(realCwd, DESIGN_STUDIO_FOLDER);
         const listeners = new Set<NodeHttp.ServerResponse>();
         const upgraded = new Set<NodeNet.Socket>();
+        const sessions = new Map<string, InspectSession>();
+        const sessionFor = (id: string) => {
+          let session = sessions.get(id);
+          if (!session) {
+            session = { screens: new Set(), panels: new Set(), latest: new Map() };
+            sessions.set(id, session);
+          }
+          return session;
+        };
+        const dropIfIdle = (id: string) => {
+          const session = sessions.get(id);
+          if (session && session.screens.size === 0 && session.panels.size === 0) {
+            sessions.delete(id);
+          }
+        };
         let stateJson = '{"journeys":[]}';
-        let current: Parameters<typeof handleEdit>[1] = { app: null, screens: [] };
+        let current: Current = { app: null, screens: [], tokens: null };
         const sendText = (response: NodeHttp.ServerResponse, type: string, body: string) =>
           response.writeHead(200, { "content-type": type, "cache-control": "no-store" }).end(body);
         const server = NodeHttp.createServer((request, response) => {
           const url = new URL(request.url ?? "/", "http://localhost");
           if (url.pathname === EDIT_PATH && request.method === "POST") {
             void handleEdit({ cwd: realCwd, designRoot }, current, request, response);
+            return;
+          }
+          if (url.pathname === STYLE_PATH && request.method === "POST") {
+            void handleStyleEdit({ cwd: realCwd, designRoot }, current, request, response);
+            return;
+          }
+          const sessionId = url.searchParams.get("session");
+          if (url.pathname.startsWith(INSPECT_PATH) && !isEditSession(sessionId)) {
+            response.writeHead(400).end();
+            return;
+          }
+          if (
+            url.pathname === INSPECT_PATH &&
+            request.method === "POST" &&
+            isEditSession(sessionId)
+          ) {
+            void readEdit(request, textReply(response), decodeInspectEvent).then((event) => {
+              if (event === null) return;
+              const session = sessionFor(sessionId);
+              session.latest.set(event.type, event);
+              for (const panel of session.panels) panel(event);
+              response.writeHead(204).end();
+            });
             return;
           }
           const isStudioPath =
@@ -391,6 +585,23 @@ export const designSite = (cwd: string) =>
             request.on("close", () => listeners.delete(response));
             return;
           }
+          if (url.pathname === `${INSPECT_PATH}/events` && isEditSession(sessionId)) {
+            response.writeHead(200, {
+              "content-type": "text/event-stream",
+              "cache-control": "no-store",
+              connection: "keep-alive",
+            });
+            response.write(": ready\n\n");
+            const session = sessionFor(sessionId);
+            // A new page load starts with nothing selected.
+            session.latest.clear();
+            session.screens.add(response);
+            request.on("close", () => {
+              session.screens.delete(response);
+              dropIfIdle(sessionId);
+            });
+            return;
+          }
           if (url.pathname === "/__studio/board") {
             return sendText(response, "text/html; charset=utf-8", STUDIO_BOARD_HTML);
           }
@@ -399,6 +610,12 @@ export const designSite = (cwd: string) =>
           }
           if (url.pathname === EDITOR_PATH) {
             return sendText(response, "text/javascript; charset=utf-8", STUDIO_EDITOR_JS);
+          }
+          if (url.pathname === TOKENS_PATH) {
+            void readTokens(realCwd, current.tokens).then((tokens) =>
+              sendText(response, "application/json; charset=utf-8", JSON.stringify(tokens)),
+            );
+            return;
           }
           void serveFile(realCwd, designRoot, url, response);
         });
@@ -418,38 +635,71 @@ export const designSite = (cwd: string) =>
           const message = `data: ${JSON.stringify(change)}\n\n`;
           for (const listener of listeners) listener.write(message);
         };
+        /** A served file changed: a page change goes out with the file's new hash. */
+        const changed = async (relativePath: string) => {
+          const change = classifyChange(relativePath);
+          if (change.kind !== "page") return broadcast(change);
+          const source = await NodeFSP.readFile(NodePath.join(realCwd, relativePath), "utf8").catch(
+            () => null,
+          );
+          broadcast(source === null ? change : { ...change, hash: hashSource(source) });
+        };
         return {
           server,
           listeners,
+          sessions,
           upgraded,
+          /** Listens to an edit session's screen, starting with what it last reported. */
+          inspect: (id: string, panel: (event: DesignInspectEvent) => void) => {
+            const session = sessionFor(id);
+            for (const event of session.latest.values()) panel(event);
+            session.panels.add(panel);
+            return () => {
+              session.panels.delete(panel);
+              dropIfIdle(id);
+            };
+          },
+          /** Sends a command to an edit session's screen. */
+          command: (id: string, command: DesignInspectCommand) => {
+            const message = `data: ${JSON.stringify(command)}\n\n`;
+            for (const screen of sessions.get(id)?.screens ?? []) screen.write(message);
+          },
           // `localhost`, not 127.0.0.1: desktop previews of remote environments tunnel localhost.
           origin: `http://localhost:${port}`,
-          broadcast,
+          changed,
           publish: (state: DesignStudioState) => {
             current = { ...current, screens: state.journeys.flatMap((journey) => journey.screens) };
             stateJson = JSON.stringify({ journeys: state.journeys });
             broadcast({ kind: "state", path: STATE_PATH });
           },
-          setApp: (app: AppTarget | null) => {
-            current = { ...current, app };
+          configure: (config: {
+            readonly app: AppTarget | null;
+            readonly tokens: string | null;
+          }) => {
+            current = { ...current, ...config };
           },
         };
       },
       catch: (cause) =>
         new DesignStudioError({ cwd, message: "Could not start the Design Studio server.", cause }),
     }),
-    ({ server, listeners, upgraded }) =>
+    ({ server, listeners, sessions, upgraded }) =>
       Effect.callback<void>((resume) => {
         for (const listener of listeners) listener.end();
+        for (const session of sessions.values()) {
+          for (const screen of session.screens) screen.end();
+        }
         for (const socket of upgraded) socket.destroy();
         server.close(() => resume(Effect.void));
         server.closeAllConnections();
       }),
   ).pipe(
-    Effect.map(({ origin, broadcast, publish, setApp }) => ({
+    Effect.map(({ origin, changed, publish, configure, inspect, command }) => ({
       origin,
-      broadcast,
+      changed,
       publish,
-      setApp,
+      configure,
+      inspect,
+      command,
     })),
   );

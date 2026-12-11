@@ -200,6 +200,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectsWriteFile]: AuthFilesystemWriteScope,
   [WS_METHODS.designStudioSubscribe]: AuthFilesystemReadScope,
   [WS_METHODS.designStudioInit]: AuthFilesystemWriteScope,
+  [WS_METHODS.designStudioInspect]: AuthFilesystemReadScope,
+  // The screen saves what the panel commits.
+  [WS_METHODS.designStudioInspectCommand]: AuthFilesystemWriteScope,
   [WS_METHODS.projectsEnsureScratch]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectsCreateNew]: AuthOrchestrationOperateScope,
   [WS_METHODS.shellOpenInEditor]: AuthOrchestrationOperateScope,

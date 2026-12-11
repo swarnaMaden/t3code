@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 const DesignConfigFile = Schema.Struct({
   screens: Schema.optional(Schema.Array(Schema.String)),
   product: Schema.optional(Schema.Array(Schema.String)),
+  tokens: Schema.optional(Schema.String),
   preview: Schema.optional(
     Schema.Struct({
       command: Schema.optional(Schema.String),
@@ -48,6 +49,8 @@ export interface DesignConfig {
   readonly preview: AppPreview | null;
   /** Folders whose source an app page's text may be written in: app journey roots, then `product`. */
   readonly sources: ReadonlyArray<string>;
+  /** Workspace-relative design tokens file (W3C format) the inspector offers, or null. */
+  readonly tokens: string | null;
 }
 
 /** A workspace-relative folder, or null when it is absolute or leads out of the workspace. */
@@ -97,5 +100,12 @@ export const parseDesignConfig = (text: string | null): DesignConfig => {
     const dir = workspaceDir(raw);
     if (dir !== null && !sources.includes(dir)) sources.push(dir);
   }
-  return { declared: text !== null, roots, preview, sources };
+  const tokens = Option.match(file, { onNone: () => undefined, onSome: (f) => f.tokens });
+  return {
+    declared: text !== null,
+    roots,
+    preview,
+    sources,
+    tokens: tokens === undefined ? null : workspaceDir(tokens),
+  };
 };

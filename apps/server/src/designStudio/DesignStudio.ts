@@ -5,6 +5,9 @@ import * as NodePath from "node:path";
 
 import {
   DESIGN_STUDIO_FOLDER,
+  type DesignInspectCommandInput,
+  type DesignInspectEvent,
+  type DesignInspectInput,
   type DesignJourney,
   DesignStudioError,
   type DesignStudioInput,
@@ -31,7 +34,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerSettings from "../serverSettings.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { DESIGN_CONFIG_FILE, type DesignConfig, parseDesignConfig } from "./designConfig.ts";
-import { classifyChange, designSite, isServedFile } from "./designSite.ts";
+import { designSite, isServedFile } from "./designSite.ts";
 import { scanJourney } from "./scanJourney.ts";
 import * as Templates from "./templates.ts";
 
@@ -56,6 +59,14 @@ export class DesignStudio extends Context.Service<
     readonly init: (
       input: DesignStudioInput,
     ) => Effect.Effect<DesignStudioState, DesignStudioError>;
+    /** What an edit session's screen reports: its tokens and selected element, then each change. */
+    readonly inspect: (
+      input: DesignInspectInput,
+    ) => Stream.Stream<DesignInspectEvent, DesignStudioError>;
+    /** Sends an inspector command to an edit session's screen; dropped when none is open. */
+    readonly inspectCommand: (
+      input: DesignInspectCommandInput,
+    ) => Effect.Effect<void, DesignStudioError>;
   }
 >()("t3/designStudio/DesignStudio") {}
 
@@ -71,6 +82,8 @@ interface Site {
   readonly ensurePreview: Effect.Effect<void, DesignStudioError>;
   readonly updates: PubSub.PubSub<Published>;
   readonly published: Ref.Ref<Published>;
+  readonly inspect: DesignSite["inspect"];
+  readonly command: DesignSite["command"];
 }
 
 const failure = (cwd: string, message: string) => (cause: unknown) =>
@@ -185,11 +198,12 @@ const make = Effect.gen(function* () {
     const config = yield* readConfig(cwd);
     // The site forwards to a plain-http dev server only; its pages' text is edited through it.
     const { preview } = config;
-    site.setApp(
-      preview?.origin.startsWith("http:")
+    site.configure({
+      app: preview?.origin.startsWith("http:")
         ? { origin: preview.origin, sources: config.sources }
         : null,
-    );
+      tokens: config.tokens,
+    });
     const journeys = yield* readJourneys(cwd, config, site.origin);
     return { cwd, initialized, origin: site.origin, journeys } satisfies DesignStudioState;
   });
@@ -320,9 +334,7 @@ const make = Effect.gen(function* () {
         Stream.groupedWithin(256, Duration.millis(25)),
         Stream.map((paths) => [...new Set(paths)]),
         Stream.tap((paths) =>
-          Effect.sync(() => {
-            for (const path of paths) site.broadcast(classifyChange(path));
-          }),
+          Effect.promise(() => Promise.all(paths.map((path) => site.changed(path)))),
         ),
         // Only screens and journey.json change what the studio lists.
         Stream.filter((paths) =>
@@ -376,6 +388,8 @@ const make = Effect.gen(function* () {
       ensurePreview,
       updates,
       published,
+      inspect: site.inspect,
+      command: site.command,
     } satisfies Site;
   });
 
@@ -474,7 +488,31 @@ const make = Effect.gen(function* () {
     return state;
   });
 
-  return DesignStudio.of({ state, changes, init });
+  const inspect: DesignStudio["Service"]["inspect"] = (input) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        yield* guard(input.cwd);
+        const site = yield* siteFor(input.cwd);
+        return Stream.callback<DesignInspectEvent>((queue) =>
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              site.inspect(input.session, (event) => Queue.offerUnsafe(queue, event)),
+            ),
+            (unsubscribe) => Effect.sync(unsubscribe),
+          ),
+        );
+      }),
+    );
+
+  const inspectCommand: DesignStudio["Service"]["inspectCommand"] = Effect.fn(
+    "DesignStudio.inspectCommand",
+  )(function* (input) {
+    yield* guard(input.cwd);
+    const site = yield* siteFor(input.cwd);
+    site.command(input.session, input.command);
+  });
+
+  return DesignStudio.of({ state, changes, init, inspect, inspectCommand });
 });
 
 export const layer = Layer.effect(DesignStudio, make);

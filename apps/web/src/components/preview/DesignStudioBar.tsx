@@ -41,6 +41,7 @@ import {
   designScreenUrl,
   findScreen,
   locateDesignUrl,
+  newEditSession,
   screenKey,
 } from "./designStudioUrl";
 
@@ -100,8 +101,8 @@ export function DesignStudioBar(props: {
   const canCompare =
     current !== null && (current.screen.variants.length > 0 || current.screen.states.length > 1);
 
-  // Edit mode stays on while moving between screens.
-  const edit = location.view === "screen" && location.edit;
+  // Edit mode, and its session, stay on while moving between screens.
+  const edit = location.view === "screen" ? location.edit : null;
   const openScreen = (ref: DesignScreenRef) =>
     props.onNavigate(
       designScreenUrl(studio, { screen: ref.screen, variant: null, state: null, theme, edit }),
@@ -263,10 +264,10 @@ export function DesignStudioBar(props: {
           <ToggleButton
             size="compact"
             variant="ghost"
-            pressed={location.edit}
-            onPressedChange={(pressed) => goScreen({ edit: pressed })}
-            aria-label={gt`Edit text`}
-            title={gt`Edit text: click text on the screen to change it`}
+            pressed={location.edit !== null}
+            onPressedChange={(pressed) => goScreen({ edit: pressed ? newEditSession() : null })}
+            aria-label={gt({ context: "toggle, turns on editing the screen" })`Edit`}
+            title={gt`Edit: select an element to change its style, double-click text to change it`}
           >
             <PencilIcon className="size-3.5" />
           </ToggleButton>

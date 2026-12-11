@@ -79,6 +79,7 @@ import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { DesignStudioBar } from "./DesignStudioBar";
+import { DesignStudioInspector } from "./DesignStudioInspector";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
@@ -1061,109 +1062,126 @@ export function PreviewView({
         />
       ) : null}
 
-      <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
-        {runtimeTabId && snapshot && isServerTab ? (
-          <>
-            {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
-              <div className="absolute inset-x-0 top-0 z-10">
-                <BrowserDeviceToolbar
-                  setting={viewport}
-                  width={serverToolbarWidth}
-                  aspectRatio={serverAspectRatioLocked ? viewport.width / viewport.height : null}
-                  onAspectRatioChange={(ratio) => setServerAspectRatioLocked(ratio !== null)}
-                  onChange={(setting) =>
-                    commitBrowserViewportChange(
-                      { threadRef, tabId: snapshot.tabId, runtimeTabId },
-                      setting,
-                    )
+      <div className="flex min-h-0 flex-1">
+        <div ref={serverBodyRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          {runtimeTabId && snapshot && isServerTab ? (
+            <>
+              {viewport._tag !== "fill" && !showEmptyState && !isUnreachable ? (
+                <div className="absolute inset-x-0 top-0 z-10">
+                  <BrowserDeviceToolbar
+                    setting={viewport}
+                    width={serverToolbarWidth}
+                    aspectRatio={serverAspectRatioLocked ? viewport.width / viewport.height : null}
+                    onAspectRatioChange={(ratio) => setServerAspectRatioLocked(ratio !== null)}
+                    onChange={(setting) =>
+                      commitBrowserViewportChange(
+                        { threadRef, tabId: snapshot.tabId, runtimeTabId },
+                        setting,
+                      )
+                    }
+                  />
+                </div>
+              ) : null}
+              <div
+                ref={serverSurfaceBoxRef}
+                className={cn(
+                  "absolute inset-x-0 bottom-0",
+                  (showEmptyState || isUnreachable) && "invisible",
+                )}
+                style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
+              >
+                <ServerBrowserSurface
+                  key={runtimeTabId}
+                  ref={serverSurfaceRef}
+                  environmentId={threadRef.environmentId}
+                  threadId={threadRef.threadId}
+                  tabId={snapshot.tabId}
+                  pdfUrl={
+                    navStatus._tag === "Success"
+                      ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
+                      : null
                   }
+                  visible={visible}
+                  onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
+                  onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
+                  onControl={(control) =>
+                    setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
+                  }
+                  onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
+                  // Stays connected under the empty state so a URL picked there reaches the page.
+                  className="absolute inset-0 h-full w-full"
                 />
               </div>
-            ) : null}
-            <div
-              ref={serverSurfaceBoxRef}
-              className={cn(
-                "absolute inset-x-0 bottom-0",
-                (showEmptyState || isUnreachable) && "invisible",
-              )}
-              style={{ top: viewport._tag !== "fill" ? BROWSER_DEVICE_TOOLBAR_HEIGHT : 0 }}
-            >
-              <ServerBrowserSurface
+            </>
+          ) : runtimeTabId && snapshot && !showEmptyState ? (
+            previewBridge ? (
+              <BrowserSurfaceSlot
                 key={runtimeTabId}
-                ref={serverSurfaceRef}
-                environmentId={threadRef.environmentId}
-                threadId={threadRef.threadId}
-                tabId={snapshot.tabId}
-                pdfUrl={
-                  navStatus._tag === "Success"
-                    ? previewPdfAssetUrl(url, environmentHttpBaseUrl)
-                    : null
-                }
-                visible={visible}
-                onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
-                onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                onControl={(control) =>
-                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                }
-                onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
-                // Stays connected under the empty state so a URL picked there reaches the page.
+                tabId={runtimeTabId}
+                visible={visible && !isUnreachable}
                 className="absolute inset-0 h-full w-full"
+              >
+                {pageOverlays}
+              </BrowserSurfaceSlot>
+            ) : (
+              <div className="flex h-full items-center justify-center p-8 text-center">
+                <p className="max-w-sm text-sm text-muted-foreground">
+                  <T>This tab is open in the T3 Code desktop app.</T>
+                </p>
+              </div>
+            )
+          ) : null}
+          {showEmptyState ? (
+            <PreviewEmptyState
+              threadRef={threadRef}
+              environmentId={threadRef.environmentId}
+              configuredUrls={configuredUrls}
+              recentEntries={recentHistoryEntries}
+              onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
+              onOpenUrl={(next) => void handleOpenServerUrl(next)}
+            />
+          ) : null}
+          {snapshot && desktopOverlay ? (
+            <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
+          ) : null}
+          {desktopSlotShown ? null : pageOverlays}
+          {navStatus._tag === "LoadFailed" && navStatus.download ? (
+            <div className="absolute inset-0 z-10 bg-background">
+              <ServerTabFileNotShown
+                threadRef={threadRef}
+                tabId={snapshot?.tabId ?? ""}
+                url={navStatus.url}
+                download={navStatus.download}
               />
             </div>
-          </>
-        ) : runtimeTabId && snapshot && !showEmptyState ? (
-          previewBridge ? (
-            <BrowserSurfaceSlot
-              key={runtimeTabId}
-              tabId={runtimeTabId}
-              visible={visible && !isUnreachable}
-              className="absolute inset-0 h-full w-full"
-            >
-              {pageOverlays}
-            </BrowserSurfaceSlot>
-          ) : (
-            <div className="flex h-full items-center justify-center p-8 text-center">
-              <p className="max-w-sm text-sm text-muted-foreground">
-                <T>This tab is open in the T3 Code desktop app.</T>
-              </p>
+          ) : navStatus._tag === "LoadFailed" ? (
+            <div className="absolute inset-0 z-10 bg-background">
+              <PreviewUnreachable
+                url={navStatus.url}
+                code={navStatus.code}
+                description={navStatus.description}
+                onReload={handleRefresh}
+                {...(moveTarget === "server"
+                  ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+                  : {})}
+              />
             </div>
-          )
-        ) : null}
-        {showEmptyState ? (
-          <PreviewEmptyState
-            threadRef={threadRef}
+          ) : null}
+        </div>
+        {url && tabId ? (
+          <DesignStudioInspector
             environmentId={threadRef.environmentId}
-            configuredUrls={configuredUrls}
-            recentEntries={recentHistoryEntries}
-            onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
-            onOpenUrl={(next) => void handleOpenServerUrl(next)}
+            workspaceRoot={workspaceRoot}
+            url={url}
+            onAsk={
+              canSendAnnotation && onSendAnnotation
+                ? (annotation) => {
+                    addPreviewAnnotation(threadRef, annotation);
+                    onSendAnnotation(annotation, null);
+                  }
+                : undefined
+            }
           />
-        ) : null}
-        {snapshot && desktopOverlay ? (
-          <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
-        ) : null}
-        {desktopSlotShown ? null : pageOverlays}
-        {navStatus._tag === "LoadFailed" && navStatus.download ? (
-          <div className="absolute inset-0 z-10 bg-background">
-            <ServerTabFileNotShown
-              threadRef={threadRef}
-              tabId={snapshot?.tabId ?? ""}
-              url={navStatus.url}
-              download={navStatus.download}
-            />
-          </div>
-        ) : navStatus._tag === "LoadFailed" ? (
-          <div className="absolute inset-0 z-10 bg-background">
-            <PreviewUnreachable
-              url={navStatus.url}
-              code={navStatus.code}
-              description={navStatus.description}
-              onReload={handleRefresh}
-              {...(moveTarget === "server"
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
-                : {})}
-            />
-          </div>
         ) : null}
       </div>
     </div>

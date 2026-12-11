@@ -4332,6 +4332,8 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.designStudioSubscribe]: (input) => designStudio.changes(input),
         [WS_METHODS.designStudioInit]: (input) => designStudio.init(input),
+        [WS_METHODS.designStudioInspect]: (input) => designStudio.inspect(input),
+        [WS_METHODS.designStudioInspectCommand]: (input) => designStudio.inspectCommand(input),
         [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),

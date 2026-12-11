@@ -57,14 +57,14 @@ const studio: DesignStudioState = {
 describe("designStudioUrl", () => {
   it("locates a variant screen with its state, theme and edit mode, and round-trips it", () => {
     const url =
-      "http://localhost:4100/design/journeys/checkout/cart--dense.html?state=empty&theme=dark&edit=1";
+      "http://localhost:4100/design/journeys/checkout/cart--dense.html?state=empty&theme=dark&edit=session-0123456789abcdef";
     const location = locateDesignUrl(studio, url);
     expect(location).toMatchObject({
       view: "screen",
       variant: "dense",
       state: "empty",
       theme: "dark",
-      edit: true,
+      edit: "session-0123456789abcdef",
     });
     if (location?.view !== "screen") throw new Error("expected a screen");
     expect(location.screen.id).toBe("cart");
@@ -80,15 +80,19 @@ describe("designStudioUrl", () => {
     expect(designScreenUrl(studio, location)).toBe(url);
 
     // Editing opens it on the studio's origin, which forwards to the app; off goes back.
-    const editing = designScreenUrl(studio, { ...location, edit: true });
+    const editing = designScreenUrl(studio, { ...location, edit: "session-0123456789abcdef" });
     expect(editing).toBe(
-      "http://localhost:4100/attendance/prototype/remote-work/overview?state=empty&edit=1",
+      "http://localhost:4100/attendance/prototype/remote-work/overview?state=empty&edit=session-0123456789abcdef",
     );
     const located = locateDesignUrl(studio, editing);
-    expect(located).toMatchObject({ view: "screen", edit: true, state: "empty" });
+    expect(located).toMatchObject({
+      view: "screen",
+      edit: "session-0123456789abcdef",
+      state: "empty",
+    });
     if (located?.view !== "screen") throw new Error("expected a screen");
     expect(located.screen.id).toBe("overview");
-    expect(designScreenUrl(studio, { ...located, edit: false })).toBe(url);
+    expect(designScreenUrl(studio, { ...located, edit: null })).toBe(url);
   });
 
   it("locates the board and a comparison, and round-trips them", () => {
