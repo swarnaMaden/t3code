@@ -5,11 +5,18 @@ import { parseMockExports, scanJourney } from "./scanJourney.ts";
 const SITE = "http://localhost:4100";
 
 describe("scanJourney", () => {
-  it("lists journey.json routes as screens, with states from their mocks", () => {
+  it("lists journey.json routes as screens, with states from their mocks and variant files", () => {
     const journey = scanJourney({
       name: "remote-work",
       dir: "src/prototype/remote-work",
-      files: ["JOURNEY.md", "journey.json", "overview.tsx", "request.tsx"],
+      files: [
+        "JOURNEY.md",
+        "journey.json",
+        "overview.tsx",
+        "overview--dense.tsx",
+        "overview--card-grid.tsx",
+        "request.tsx",
+      ],
       journeyJson: JSON.stringify({
         title: "Remote work",
         entry: "missing",
@@ -35,6 +42,7 @@ describe("scanJourney", () => {
           file: "src/prototype/remote-work/overview.tsx",
           url: `${SITE}/prototype/remote-work/overview`,
           states: ["ready", "loading", "error"],
+          variants: ["card-grid", "dense"],
         },
         {
           id: "request",
@@ -42,6 +50,7 @@ describe("scanJourney", () => {
           file: "src/prototype/remote-work/request.tsx",
           url: `${SITE}/prototype/remote-work/request`,
           states: [],
+          variants: [],
         },
       ],
     });

@@ -6,6 +6,7 @@ import {
   type DesignInspectEvent,
   type DesignSelection,
   type DesignStudioState,
+  type DesignStyling,
   type DesignToken,
   type EnvironmentId,
   WS_METHODS,
@@ -19,12 +20,19 @@ import { useEnvironmentQuery } from "./query";
 /** What the design panel shows for an edit session: the screen's tokens and selected element. */
 export interface DesignInspectState {
   readonly tokens: ReadonlyArray<DesignToken>;
+  /** How saves are written: Tailwind classes, or inline style when no class system applies. */
+  readonly styling: DesignStyling;
   readonly selection: DesignSelection | null;
   /** Why the latest change didn't save; cleared by the next selection report. */
   readonly notice: string | null;
 }
 
-const NO_INSPECT: DesignInspectState = { tokens: [], selection: null, notice: null };
+const NO_INSPECT: DesignInspectState = {
+  tokens: [],
+  styling: "inline",
+  selection: null,
+  notice: null,
+};
 
 const foldInspectEvent = (
   state: DesignInspectState,
@@ -32,7 +40,7 @@ const foldInspectEvent = (
 ): DesignInspectState => {
   switch (event.type) {
     case "tokens":
-      return { ...state, tokens: event.tokens };
+      return { ...state, tokens: event.tokens, styling: event.styling ?? "inline" };
     case "selection":
       return { ...state, selection: event.selection, notice: null };
     case "notice":
@@ -60,6 +68,14 @@ export const designStudioEnvironment = {
   inspectCommand: createEnvironmentRpcCommand(connectionAtomRuntime, {
     label: "environment-data:design-studio:inspect-command",
     tag: WS_METHODS.designStudioInspectCommand,
+  }),
+  components: createEnvironmentRpcCommand(connectionAtomRuntime, {
+    label: "environment-data:design-studio:components",
+    tag: WS_METHODS.designStudioComponents,
+  }),
+  variant: createEnvironmentRpcCommand(connectionAtomRuntime, {
+    label: "environment-data:design-studio:variant",
+    tag: WS_METHODS.designStudioVariant,
   }),
 };
 

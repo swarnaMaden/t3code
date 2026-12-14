@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
+  CheckIcon,
   Columns2Icon,
   LaptopIcon,
   LayoutGridIcon,
@@ -17,10 +18,12 @@ import {
   SmartphoneIcon,
   SunIcon,
   TabletIcon,
+  Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
 
-import { useDesignStudioState } from "../../state/designStudio";
+import { designStudioEnvironment, useDesignStudioState } from "../../state/designStudio";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
   Select,
@@ -33,6 +36,7 @@ import {
 } from "../ui/select";
 import { Toggle as ToggleButton } from "../ui/toggle";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { DesignSystemPopover } from "./DesignSystemPopover";
 import {
   DESIGN_FRAMES,
   DESIGN_THEMES,
@@ -76,11 +80,14 @@ const FRAME_OF_VIEWPORT: Record<ViewportId, DesignFrame> = {
 const VIEWS = ["screen", "board", "compare"] as const;
 type View = (typeof VIEWS)[number];
 
+/** The variant select's value for the screen's default; no file is named this. */
+const DEFAULT_VARIANT = "\u0000default";
+
 /**
  * Controls for Design Studio, shown above the preview while the tab is on one of its pages:
- * view (one screen, the board, or one screen's states side by side), screen, state, role,
- * theme and size, and "Fix with agent" while the screen is crashed. Everything else (pick,
- * comment) is the preview's own.
+ * view (one screen, the board, or one screen's variants and states side by side), screen,
+ * variant (with "Make default"), state, role, theme and size, the design system, and "Fix with
+ * agent" while the screen is crashed. Everything else (pick, comment) is the preview's own.
  */
 export function DesignStudioBar(props: {
   readonly environmentId: EnvironmentId;
@@ -94,6 +101,7 @@ export function DesignStudioBar(props: {
 }) {
   const gt = useGT();
   const studio = useDesignStudioState(props.environmentId, props.workspaceRoot);
+  const changeVariant = useAtomCommand(designStudioEnvironment.variant);
   const location = studio ? locateDesignUrl(studio, props.url) : null;
   if (!studio || !location) return null;
 
@@ -104,7 +112,8 @@ export function DesignStudioBar(props: {
     location.view === "board"
       ? location.frame
       : FRAME_OF_VIEWPORT[viewportId(props.viewport) ?? "fill"];
-  const canCompare = current !== null && current.screen.states.length > 1;
+  const canCompare =
+    current !== null && (current.screen.states.length > 1 || current.screen.variants.length > 0);
   const crash = location.view === "screen" ? screenCrash(studio, location.screen) : null;
 
   // Edit mode, and its session, stay on while moving between screens.
@@ -134,7 +143,7 @@ export function DesignStudioBar(props: {
   const viewLabels: Record<View, string> = {
     screen: gt`One screen`,
     board: gt`All screens`,
-    compare: gt`Compare states`,
+    compare: gt`Compare variants and states`,
   };
   const themeIcons: Record<DesignTheme, typeof SunIcon> = {
     system: MonitorIcon,
@@ -232,6 +241,81 @@ export function DesignStudioBar(props: {
         </SelectPopup>
       </Select>
 
+      {location.view === "screen" && location.screen.variants.length > 0 ? (
+        <>
+          <Select
+            value={location.variant ?? DEFAULT_VARIANT}
+            onValueChange={(value) =>
+              goScreen({ variant: value === DEFAULT_VARIANT || value === null ? null : value })
+            }
+          >
+            <SelectTrigger size="compact" aria-label={gt`Variant`} className="w-auto min-w-0">
+              <SelectValue>{location.variant ?? gt`Default`}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup alignItemWithTrigger={false}>
+              <SelectItem value={DEFAULT_VARIANT}>{gt`Default`}</SelectItem>
+              {location.screen.variants.map((variant) => (
+                <SelectItem key={variant} value={variant}>
+                  {variant}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+          {location.variant !== null ? (
+            <>
+              <Button
+                size="compact"
+                variant="outline"
+                title={gt`Make this variant the screen's default. The old default stays as the "previous" variant.`}
+                onClick={() => {
+                  const variant = location.variant;
+                  if (variant === null) return;
+                  void changeVariant({
+                    environmentId: props.environmentId,
+                    input: {
+                      cwd: studio.cwd,
+                      journey: location.journey.name,
+                      screen: location.screen.id,
+                      variant,
+                      action: "promote",
+                    },
+                  }).then((result) => {
+                    if (result._tag === "Success") goScreen({ variant: null });
+                  });
+                }}
+              >
+                <CheckIcon />
+                {gt`Make default`}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={gt`Delete this variant`}
+                title={gt`Delete this variant`}
+                onClick={() => {
+                  const variant = location.variant;
+                  if (variant === null) return;
+                  void changeVariant({
+                    environmentId: props.environmentId,
+                    input: {
+                      cwd: studio.cwd,
+                      journey: location.journey.name,
+                      screen: location.screen.id,
+                      variant,
+                      action: "delete",
+                    },
+                  }).then((result) => {
+                    if (result._tag === "Success") goScreen({ variant: null });
+                  });
+                }}
+              >
+                <Trash2Icon />
+              </Button>
+            </>
+          ) : null}
+        </>
+      ) : null}
+
       {location.view === "screen" && location.screen.states.length > 0 ? (
         <Select
           value={location.state ?? location.screen.states[0] ?? null}
@@ -273,6 +357,7 @@ export function DesignStudioBar(props: {
       ) : null}
 
       <div className="ms-auto flex shrink-0 items-center gap-1.5">
+        <DesignSystemPopover environmentId={props.environmentId} studio={studio} />
         {crash && location.view === "screen" && props.onFixCrash ? (
           <Button
             size="compact"

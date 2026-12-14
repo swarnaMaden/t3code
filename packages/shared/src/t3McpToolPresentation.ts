@@ -469,6 +469,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   design_state: tool(["Read", "Reading", "Read", "design prototypes"], "project-read"),
   design_init: tool(["Set up", "Setting up", "Set up", "design prototypes"], "project-update"),
+  design_components: tool(["Read", "Reading", "Read", "the design system"], "project-read"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),

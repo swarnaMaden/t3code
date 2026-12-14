@@ -1,4 +1,4 @@
-import { DesignStyleChanges } from "@t3tools/contracts";
+import { DesignForcedState, DesignStyleChanges, DesignStyleProperty } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -20,15 +20,26 @@ const ClassChanges = Schema.Struct({
 });
 type ClassChanges = typeof ClassChanges.Type;
 
-/** A style edit on a JSX element: where React says it was written, and its tag as a check. */
+/**
+ * A style edit on a JSX element: where it is written, and its tag as a check (null for a
+ * component instance, `<Button>`). In a Tailwind app it is written as classes, at `state`
+ * (`hover:`) when one is shown, with the theme `tokens` the values match.
+ */
 export const JsxStyleEdit = Schema.Struct({
   path: Schema.String,
   file: Schema.String,
   line: Schema.Int,
   column: Schema.Int,
-  tag: Schema.String.check(Schema.isMaxLength(100)),
+  tag: Schema.NullOr(Schema.String.check(Schema.isMaxLength(100))),
   style: DesignStyleChanges,
   classes: Schema.optional(ClassChanges),
+  state: Schema.optional(Schema.NullOr(DesignForcedState)),
+  tokens: Schema.optional(
+    Schema.Record(
+      DesignStyleProperty,
+      Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[\w.-]{1,100}$/))),
+    ),
+  ),
 });
 export type JsxStyleEdit = typeof JsxStyleEdit.Type;
 
@@ -257,7 +268,7 @@ export function applyJsxStyleEdit(
   const open = offsetOf(original, edit.line, edit.column);
   const found = open < 0 ? null : readOpeningTag(original, open);
   if (!found) return "changed";
-  if (found.name.toLowerCase() !== edit.tag.toLowerCase()) return "changed";
+  if (edit.tag !== null && found.name.toLowerCase() !== edit.tag.toLowerCase()) return "changed";
   const source = hasClassChanges(edit.classes)
     ? applyJsxClassChanges(original, found, edit.classes)
     : original;

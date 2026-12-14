@@ -7,8 +7,20 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
   var sessionParam = new URLSearchParams(location.search).get("edit") || "";
   var session = /^[\w-]{16,64}$/.test(sessionParam) ? sessionParam : null;
   var PROPS = ["width", "height", "padding-top", "padding-right", "padding-bottom", "padding-left",
-    "gap", "border-radius", "font-size", "background-color", "color"];
-  var COLOR_PROPS = ["background-color", "color"];
+    "gap", "display", "flex-direction", "align-items", "justify-content", "border-radius",
+    "border-width", "border-style", "border-color", "font-size", "font-weight", "line-height",
+    "background-color", "color", "opacity"];
+  var COLOR_PROPS = ["background-color", "color", "border-color"];
+  // Shorthands read from one side; the panel edits all four.
+  var READ_AS = { "border-width": "border-top-width", "border-style": "border-top-style",
+    "border-color": "border-top-color", "border-radius": "border-top-left-radius" };
+  // Which token scales a property's values come from.
+  var SCALES = { width: ["spacing"], height: ["spacing"], "padding-top": ["spacing"],
+    "padding-right": ["spacing"], "padding-bottom": ["spacing"], "padding-left": ["spacing"],
+    gap: ["spacing"], "border-radius": ["radius"], "border-width": ["border"], "font-size": ["text"],
+    "font-weight": ["weight"], "line-height": ["leading", "spacing"], "background-color": ["color"],
+    color: ["color"], "border-color": ["color"], opacity: ["opacity"] };
+  var STATES = ["hover", "focus", "active", "disabled"];
   var NOT_TEXT = ["SCRIPT", "STYLE", "TEMPLATE", "TEXTAREA", "TITLE", "NOSCRIPT"];
 
   // ---- Overlay: boxes and a toast in a shadow root, so the page's CSS can't reach them.
@@ -88,39 +100,74 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     return out;
   }
 
-  // Where React 18 says the element was written: the host element itself, or (inside a library
-  // component, whose elements carry no source) the nearest component written in the app.
-  function reactSource(el) {
-    var fiber = null;
-    for (var key in el) if (key.indexOf("__reactFiber$") === 0) { fiber = el[key]; break; }
-    if (!fiber) return null;
-    var own = fiber._debugSource;
-    if (own && own.fileName.indexOf("/node_modules/") === -1) return { fiber: fiber, source: own, host: true };
-    for (var f = fiber.return; f; f = f.return) {
-      var s = f._debugSource;
-      if (s && s.fileName.indexOf("/node_modules/") === -1) return { fiber: f, source: s, host: false };
-    }
-    return { fiber: fiber, source: null, host: false };
+  function fiberOf(el) {
+    for (var key in el) if (key.indexOf("__reactFiber$") === 0) return el[key];
+    return null;
+  }
+
+  function inApp(source) { return !!source && source.file.indexOf("/node_modules/") === -1; }
+
+  // Where the element is written: data-t3-src from Design Studio's Vite plugin (any React), or
+  // React 18's _debugSource.
+  function hostSource(el) {
+    var tag = /^(.*):(\d+):(\d+)$/.exec(el.getAttribute("data-t3-src") || "");
+    if (tag) return { file: tag[1], line: Number(tag[2]), column: Number(tag[3]) };
+    var fiber = fiberOf(el);
+    var s = fiber && fiber._debugSource;
+    return s ? { file: s.fileName, line: s.lineNumber, column: s.columnNumber } : null;
+  }
+
+  // Where a component's element (<Button>) was written: recorded by the plugin's JSX runtime
+  // (keyed by the element's props), or React 18's _debugSource.
+  function usageOf(fiber) {
+    var map = window.__t3StudioSources;
+    var props = fiber.memoizedProps;
+    var s = map && props && typeof props === "object" ? map.get(props) : null;
+    if (s) return { file: s.fileName, line: s.lineNumber, column: s.columnNumber };
+    s = fiber._debugSource;
+    return s ? { file: s.fileName, line: s.lineNumber, column: s.columnNumber } : null;
   }
 
   function componentName(fiber) {
     var type = fiber && fiber.type;
+    if (type && type.render) type = type.render;
+    if (type && type.type) type = type.type;
     return type && typeof type !== "string" ? type.displayName || type.name || null : null;
   }
 
+  // The first DOM element a component renders.
+  function rootElement(fiber) {
+    for (var f = fiber.child; f; f = f.child) if (f.tag === 5) return f.stateNode;
+    return null;
+  }
+
+  // The component use this element stands for on the page: when the element is a component's
+  // root and is written in another file (or a library), the <Button> where the screen uses it.
+  function instanceOf(el, host) {
+    var fiber = fiberOf(el);
+    var owner = fiber && fiber._debugOwner;
+    for (var depth = 0; owner && typeof owner.tag === "number" && depth < 10; depth += 1) {
+      if (rootElement(owner) !== el) return null;
+      var usage = usageOf(owner);
+      if (inApp(usage) && !/\/StudioRoot\.[jt]sx$/.test(usage.file) && (!host || usage.file !== host.file)) {
+        return Object.assign(usage, { component: String(componentName(owner) || "Component").slice(0, 200) });
+      }
+      owner = owner._debugOwner;
+    }
+    return null;
+  }
 
   // Where a change to this element is saved, or why it can't be.
   function targetOf(el) {
-    var found = reactSource(el);
-    if (!found || (!found.source && !found.host)) {
-      return { reason: "no-source" };
+    var host = hostSource(el);
+    var instance = instanceOf(el, inApp(host) ? host : null);
+    if (inApp(host) && (scope === "component" || !instance)) {
+      return Object.assign({ tag: el.tagName.toLowerCase(), save: true }, host);
     }
-    var s = found.source;
-    var where = { file: s.fileName, line: s.lineNumber, column: s.columnNumber };
-    if (found.host) return Object.assign(where, { save: true });
-    where.reason = "inside-component";
-    return where;
+    if (instance) return Object.assign({ tag: null, save: true }, instance);
+    return host ? Object.assign({ reason: "inside-component" }, host) : { reason: "no-source" };
   }
+  var scope = "instance";
 
   function selectorOf(el) {
     var parts = [];
@@ -139,9 +186,15 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
 
   // Utility classes often set a value with !important, which inline style can't beat. An edit to
   // such a value drops the class and keeps the class's other values inline.
+  function sides(pattern) {
+    return ["top", "right", "bottom", "left"].map(function (side) { return pattern.replace("*", side); });
+  }
   var LONGHANDS = {
     "border-radius": ["border-top-left-radius", "border-top-right-radius",
       "border-bottom-right-radius", "border-bottom-left-radius"],
+    "border-width": sides("border-*-width"),
+    "border-style": sides("border-*-style"),
+    "border-color": sides("border-*-color"),
     gap: ["row-gap", "column-gap"],
   };
   var PROP_OF = {};
@@ -150,8 +203,14 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
   // Rules that force one of PROPS: by class for a lone ".name", else by selector. Walking every
   // rule takes tens of ms on a big app, so the index is kept until the page's styles change.
   var forcing = null;
-  new MutationObserver(function () { forcing = null; })
-    .observe(document.head, { childList: true, subtree: true, characterData: true });
+  new MutationObserver(function (records) {
+    var own = records.every(function (r) {
+      return forcedSheet !== null && (r.target === forcedSheet || r.target.parentNode === forcedSheet);
+    });
+    if (own) return;
+    forcing = null;
+    if (forcedState) { clearTimeout(forcedRebuild); forcedRebuild = setTimeout(buildForcedSheet, 100); }
+  }).observe(document.head, { childList: true, subtree: true, characterData: true });
   if (window.requestIdleCallback) requestIdleCallback(function () { forcingRules(); });
   function forcingRules() {
     if (forcing) return forcing;
@@ -213,7 +272,7 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
   }
 
   function valueOf(cs, p) {
-    var v = cs.getPropertyValue(p).trim();
+    var v = cs.getPropertyValue(READ_AS[p] || p).trim();
     return COLOR_PROPS.indexOf(p) !== -1 ? hex(v) : v;
   }
 
@@ -227,11 +286,14 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
       if (o) own[p] = o;
     });
     var target = targetOf(el);
-    var forced = forcedOn(el, forcingRules());
+    var host = hostSource(el);
+    var instance = instanceOf(el, inApp(host) ? host : null);
+    var forced = styling === "inline" ? forcedOn(el, forcingRules()) : {};
     var cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
-    var found = reactSource(el);
-    // A host element is labelled with the component that rendered it.
-    var name = found ? componentName(found.host ? found.fiber._debugOwner : found.fiber) : null;
+    var fiber = fiberOf(el);
+    // An element is labelled with the component that rendered it.
+    var name = instance ? instance.component : componentName(fiber && fiber._debugOwner);
+    var where = host || target;
     return {
       id: selectionId,
       tag: el.tagName.toLowerCase(),
@@ -239,7 +301,10 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
       target: target.save ? target.file : null,
       reason: target.save ? null : target.reason,
       component: name ? String(name).slice(0, 200) : null,
-      source: target.file ? { file: target.file, line: target.line, column: target.column } : null,
+      source: where && where.file ? { file: where.file, line: where.line, column: where.column } : null,
+      instance: instance,
+      scope: instance && inApp(host) ? scope : instance ? "instance" : "component",
+      state: forcedState,
       selector: selectorOf(el),
       htmlPreview: el.outerHTML.slice(0, 2000),
       values: values,
@@ -262,11 +327,27 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
 
   function isLength(v) { return /^-?[\d.]+(px|rem|em)$/.test(v); }
   function isColor(v) { return /^(#|rgb|hsl|oklch|oklab|lab|lch|color\()/.test(v); }
+
+  // How saves are written ("tailwind" classes or "inline" style), and the design system's
+  // values as this page resolves them: { name, scale, value: "16px" | "#2563eb" | "600" }.
+  var styling = "inline";
+  var system = [];
   var tokensSent = false;
-  // CSS custom properties the page declares on :root / html, then design.json's tokens.
-  function sendTokens() {
-    if (tokensSent || !session) return;
-    tokensSent = true;
+  var probe = document.createElement("div");
+  probe.style.cssText = "position:absolute;visibility:hidden;width:0;height:0";
+  shadow.appendChild(probe);
+  function resolve(scale, value) {
+    var p = scale === "color" ? "color" : scale === "weight" ? "font-weight"
+      : scale === "opacity" ? "opacity" : scale === "leading" ? null : "width";
+    if (p === null) return value;
+    probe.style.setProperty(p, value);
+    var out = getComputedStyle(probe).getPropertyValue(p).trim();
+    probe.style.removeProperty(p);
+    return scale === "color" ? hex(out) : out;
+  }
+
+  // CSS custom properties the page declares on :root / html, offered when saves are inline.
+  function cssVariables() {
     var names = {};
     function walk(rules) {
       for (var i = 0; i < rules.length; i++) {
@@ -287,19 +368,59 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
       try { walk(sheet.cssRules); } catch (error) {}
     }
     var root = getComputedStyle(document.documentElement);
-    var tokens = Object.keys(names).map(function (name) {
+    return Object.keys(names).map(function (name) {
       return { name: name, value: root.getPropertyValue(name).trim(), css: true };
     }).filter(function (t) { return t.value.length <= 200 && (isLength(t.value) || isColor(t.value)); });
+  }
+
+  function sendTokens() {
+    if (tokensSent || !session) return;
+    tokensSent = true;
     fetch("/__studio/tokens.json", { cache: "no-store" })
-      .then(function (r) { return r.ok ? r.json() : []; }, function () { return []; })
-      .then(function (designTokens) {
-        designTokens.forEach(function (t) { tokens.push({ name: t.name, value: t.value, css: false }); });
-        report({ type: "tokens", tokens: tokens.slice(0, 2000) });
+      .then(function (r) { return r.ok ? r.json() : null; }, function () { return null; })
+      .then(function (answer) {
+        styling = answer && answer.styling === "tailwind" ? "tailwind" : "inline";
+        var tokens;
+        if (styling === "tailwind") {
+          system = (answer.tokens || []).map(function (t) {
+            return { name: t.name, scale: t.scale, value: resolve(t.scale, t.value) };
+          });
+          tokens = system.map(function (t) { return { name: t.name, value: t.value, css: false, scale: t.scale }; });
+        } else {
+          tokens = cssVariables();
+          ((answer && answer.designTokens) || []).forEach(function (t) {
+            tokens.push({ name: t.name, value: t.value, css: false });
+          });
+        }
+        report({ type: "tokens", tokens: tokens.slice(0, 2000), styling: styling });
+        reportSelection();
       });
   }
 
+  // The theme token a value is: lengths compare in px, unitless line heights against font size.
+  function px(value, el) {
+    var n = parseFloat(value);
+    if (/rem$/.test(value)) return n * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    if (/em$/.test(value) || /^[\d.]+$/.test(value)) return n * parseFloat(getComputedStyle(el).fontSize);
+    return n;
+  }
+  function tokenFor(p, value, el) {
+    var scales = SCALES[p];
+    if (!scales) return null;
+    for (var i = 0; i < system.length; i++) {
+      var t = system[i];
+      if (scales.indexOf(t.scale) === -1) continue;
+      if (t.value === value) return t.name;
+      var lengths = t.scale !== "color" && t.scale !== "weight" && t.scale !== "opacity";
+      if (lengths && /\d/.test(value) && Math.abs(px(t.value, el) - px(value, el)) < 0.01) return t.name;
+    }
+    return null;
+  }
+
   function select(el) {
-    if (selected) resizes.unobserve(selected);
+    if (selected) { resizes.unobserve(selected); selected.removeAttribute("data-t3-force"); }
+    forcedState = null;
+    scope = "instance";
     selected = el;
     selectionId += 1;
     gesture = {};
@@ -313,7 +434,8 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
 
   // ---- Saving
 
-  // Saves run one at a time, in the order they were made.
+  // Saves run one at a time, in the order they were made. A save answers with its edit's id,
+  // which undo and redo hand back to the studio.
   var queue = Promise.resolve();
   function post(path, body) {
     var run = queue.then(function () {
@@ -323,22 +445,35 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
         body: JSON.stringify(body),
       }).then(function (r) {
         if (!r.ok) return r.text().then(function (message) { throw new Error(message); });
+        return r.json().catch(function () { return {}; });
       }, function () { throw new Error("Could not reach the studio."); });
     });
     queue = run.catch(function () {});
     return run;
   }
 
-  function saveStyle(el, style, classes) {
+  function saveStyle(el, style, classes, picked) {
     var target = targetOf(el);
     if (!target.save) return Promise.reject(new Error("This element can't be changed by hand. Ask the agent."));
-    var body = { path: location.pathname, file: target.file, line: target.line, column: target.column, tag: el.tagName.toLowerCase(), style: style };
+    var body = { path: location.pathname, file: target.file, line: target.line, column: target.column,
+      tag: target.tag, style: style, state: forcedState };
     if (classes) body.classes = classes;
+    if (styling === "tailwind") {
+      var tokens = {};
+      Object.keys(style).forEach(function (p) {
+        var name = (picked && picked[p]) || (style[p] === null ? null : tokenFor(p, style[p], el));
+        if (name) tokens[p] = name;
+      });
+      body.tokens = tokens;
+    }
     return post("/__studio/style", body);
   }
 
   function saveText(el, from, text) {
-    return post("/__studio/edit", { path: location.pathname, from: from, text: text });
+    var host = hostSource(el);
+    var instance = instanceOf(el, inApp(host) ? host : null);
+    return post("/__studio/edit", { path: location.pathname, from: from, text: text,
+      at: inApp(host) ? host : null, instance: instance });
   }
 
   // ---- Styles: live while dragging, saved on commit, undoable
@@ -355,9 +490,6 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     if (!classes) return;
     classes.remove.forEach(function (name) { el.classList.remove(name); });
     classes.add.forEach(function (name) { el.classList.add(name); });
-  }
-  function reversed(classes) {
-    return classes ? { remove: classes.add, add: classes.remove } : null;
   }
 
   // The classes a commit drops, and the other values they set, kept inline.
@@ -396,6 +528,23 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     report({ type: "notice", message: message.slice(0, 500) });
   }
 
+  // In Tailwind mode the preview stays inline until the page shows the saved classes.
+  function settle(el, props) {
+    if (styling !== "tailwind") return;
+    var done = false;
+    function clear() {
+      if (done) return;
+      done = true;
+      observer.disconnect();
+      props.forEach(function (p) { el.style.removeProperty(p); });
+      if (selected === el) reportSelection();
+      redraw();
+    }
+    var observer = new MutationObserver(function () { setTimeout(clear, 120); });
+    observer.observe(el, { attributes: true, attributeFilter: ["class"] });
+    setTimeout(clear, 2500);
+  }
+
   function styleCommand(command) {
     if (!selected || command.selection !== selectionId) return;
     var el = selected;
@@ -406,16 +555,15 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     if (!command.commit) return;
     var from = {};
     props.forEach(function (p) { from[p] = gesture[p]; delete gesture[p]; });
-    var detach = detachFor(el, command.style);
+    var detach = styling === "inline" ? detachFor(el, command.style) : { keep: {}, classes: null };
     var keepBefore = ownStyle(el, Object.keys(detach.keep));
     Object.keys(keepBefore).forEach(function (p) { from[p] = keepBefore[p]; });
     var style = Object.assign({}, detach.keep, command.style);
-    var step = { kind: "style", el: el, before: from, after: style, classes: detach.classes };
-    saveStyle(el, style, detach.classes).then(function () {
+    saveStyle(el, style, detach.classes, command.tokens).then(function (answer) {
       applyStyle(el, detach.keep);
       changeClasses(el, detach.classes);
-      undoStack.push(step);
-      redoStack = [];
+      if (answer.edit) { undoStack.push(answer.edit); redoStack = []; }
+      settle(el, Object.keys(style));
       if (selected === el) reportSelection();
     }, function (error) {
       applyStyle(el, from);
@@ -424,34 +572,57 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     });
   }
 
-  function replay(step, back) {
-    var el = step.el;
-    if (!el.isConnected) return say("That element is gone from the page.");
-    if (step.kind === "style") {
-      var style = back ? step.before : step.after;
-      var classes = back ? reversed(step.classes) : step.classes;
-      applyStyle(el, style);
-      return saveStyle(el, style, classes).then(function () {
-        changeClasses(el, classes);
-        (back ? redoStack : undoStack).push(step);
-        if (selected === el) reportSelection();
-      }, function (error) {
-        applyStyle(el, back ? step.after : step.before);
-        failed(error);
-      });
-    }
-    var from = back ? step.after : step.before;
-    var text = back ? step.before : step.after;
-    setText(el, text);
-    return saveText(el, from, text).then(function () {
-      (back ? redoStack : undoStack).push(step);
+  // Undo and redo put a file back as the edit found it; the page shows it through the dev server.
+  function revert(id, back) {
+    return post("/__studio/revert", { edit: id, undo: back }).then(function () {
+      (back ? redoStack : undoStack).push(id);
+      setTimeout(reportSelection, 300);
     }, function (error) {
-      setText(el, from);
+      (back ? undoStack : redoStack).push(id);
       failed(error);
     });
   }
-  function undo() { var step = undoStack.pop(); if (step) replay(step, true); else say("Nothing to undo."); }
-  function redo() { var step = redoStack.pop(); if (step) replay(step, false); }
+  function undo() { var id = undoStack.pop(); if (id) revert(id, true); else say("Nothing to undo."); }
+  function redo() { var id = redoStack.pop(); if (id) revert(id, false); }
+
+  // ---- Interaction states: the page's :hover (etc.) rules, copied to also match
+  // [data-t3-force=<state>], so the selected element shows and edits that state.
+  var forcedState = null;
+  var forcedSheet = null;
+  var forcedRebuild = 0;
+  var PSEUDO = /(?<!\(\s*hover\s*):(hover|focus-visible|focus|active|disabled)\b(?![-(])/g;
+  function buildForcedSheet() {
+    var text = [];
+    for (var i = 0; i < document.styleSheets.length; i++) {
+      var sheet = document.styleSheets[i];
+      if (sheet.ownerNode === forcedSheet) continue;
+      try {
+        var css = Array.prototype.map.call(sheet.cssRules, function (r) { return r.cssText; }).join("\n");
+        PSEUDO.lastIndex = 0;
+        if (PSEUDO.test(css)) text.push(css);
+      } catch (error) {}
+    }
+    PSEUDO.lastIndex = 0;
+    if (!forcedSheet) {
+      forcedSheet = document.createElement("style");
+      forcedSheet.setAttribute("data-t3-studio-states", "");
+    }
+    forcedSheet.textContent = text.join("\n").replace(PSEUDO, function (_all, state) {
+      var forced = state === "focus-visible" ? "focus" : state;
+      return ":is(:" + state + ', [data-t3-force="' + forced + '"])';
+    });
+    if (!forcedSheet.isConnected) document.head.appendChild(forcedSheet);
+  }
+  function forceState(state) {
+    if (!selected) return;
+    forcedState = STATES.indexOf(state) === -1 ? null : state;
+    if (forcedState) {
+      buildForcedSheet();
+      selected.setAttribute("data-t3-force", forcedState);
+    } else selected.removeAttribute("data-t3-force");
+    redraw();
+    reportSelection();
+  }
 
   // ---- Text: double-click a text-only element
 
@@ -489,13 +660,12 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     el.removeAttribute("contenteditable");
     var text = el.textContent;
     if (!save || text.trim() === original.trim()) return setText(el, original);
-    var step = { kind: "text", el: el, before: original, after: text };
-    saveText(el, original, text).then(function () {
-      undoStack.push(step);
-      redoStack = [];
+    var before = original;
+    saveText(el, original, text).then(function (answer) {
+      if (answer.edit) { undoStack.push(answer.edit); redoStack = []; }
       redraw();
     }, function (error) {
-      setText(el, step.before);
+      setText(el, before);
       failed(error);
     });
   }
@@ -562,6 +732,11 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
       var command = JSON.parse(m.data);
       if (command.type === "style") styleCommand(command);
       else if (command.type === "select" && command.selection === selectionId) selectRelative(command.target);
+      else if (command.type === "state" && command.selection === selectionId) forceState(command.state);
+      else if (command.type === "scope" && command.selection === selectionId) {
+        scope = command.scope === "component" ? "component" : "instance";
+        reportSelection();
+      }
       else if (command.type === "undo") undo();
       else if (command.type === "redo") redo();
     };

@@ -25,11 +25,21 @@ describe("parseDesignConfig", () => {
       preview: { command: "pnpm --dir app dev:mock", origin: "http://127.0.0.1:3000" },
       sources: ["app/src/prototype/journeys", "app/src"],
       tokens: "design/tokens.json",
+      styling: null,
+      components: [],
     });
   });
 
   it("has no journeys and no preview without a readable design.json", () => {
-    const plain = { app: null, roots: [], preview: null, sources: [], tokens: null };
+    const plain = {
+      app: null,
+      roots: [],
+      preview: null,
+      sources: [],
+      tokens: null,
+      styling: null,
+      components: [],
+    };
     expect(parseDesignConfig('{"tokens":"../secrets.json"}').tokens).toBeNull();
     expect(parseDesignConfig(null)).toEqual({ declared: false, ...plain });
     expect(parseDesignConfig("{ half")).toEqual({ declared: true, ...plain });

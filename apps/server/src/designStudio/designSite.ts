@@ -10,8 +10,11 @@ import {
   type DesignInspectCommand,
   DesignInspectEvent,
   type DesignScreen,
+  type DesignStyleProperty,
   DesignStudioError,
   type DesignStudioState,
+  type DesignStyling,
+  type DesignSystemToken,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -19,7 +22,9 @@ import * as Schema from "effect/Schema";
 
 import { flattenTokens } from "./designTokens.ts";
 import { STUDIO_EDITOR_JS } from "./editor.ts";
+import { childTextAt, editElementClasses, elementAt, elementName, parseJsx } from "./jsxSource.ts";
 import { JsxStyleEdit, applyJsxStyleEdit } from "./styleEdit.ts";
+import { type ClassChanges, classSuffix, stateVariant } from "./tailwindClasses.ts";
 import { STUDIO_BOARD_HTML } from "./templates.ts";
 import { TextEdit, findSourceText, replaceSourceText, type SourceText } from "./textEdit.ts";
 
@@ -66,6 +71,43 @@ export interface AppTarget {
   readonly sources: ReadonlyArray<string>;
 }
 
+/** How the inspector writes styles in the app, and the Tailwind theme's values when it uses classes. */
+export interface AppStyling {
+  readonly styling: DesignStyling;
+  readonly tokens: ReadonlyArray<DesignSystemToken>;
+}
+
+/** The last edits made from edit mode, so undo and redo can put a file back exactly. */
+const MAX_EDITS = 200;
+interface Edit {
+  readonly real: string;
+  readonly before: string;
+  readonly after: string;
+}
+const makeEditLog = () => {
+  const edits = new Map<string, Edit>();
+  let next = 0;
+  return {
+    /** Writes the file and remembers both versions; the id goes back to the page. */
+    save: async (real: string, before: string, after: string) => {
+      await replaceFile(real, after);
+      next += 1;
+      const id = `e${next}`;
+      edits.set(id, { real, before, after });
+      if (edits.size > MAX_EDITS) edits.delete(edits.keys().next().value!);
+      return id;
+    },
+    get: (id: string) => edits.get(id),
+  };
+};
+type EditLog = ReturnType<typeof makeEditLog>;
+
+const RevertRequest = Schema.Struct({
+  edit: Schema.String.check(Schema.isMaxLength(20)),
+  undo: Schema.Boolean,
+});
+const decodeRevert = Schema.decodeUnknownOption(Schema.fromJsonString(RevertRequest));
+
 /** Write then rename, so watchers and readers never see half a file. */
 const replaceFile = async (real: string, contents: string) => {
   const temp = NodePath.join(NodePath.dirname(real), `.${NodePath.basename(real)}.t3-edit`);
@@ -102,6 +144,38 @@ const listSources = async (cwd: string, folders: ReadonlyArray<string>) => {
 
 type Reply = (status: number, message: string) => void;
 
+const replySaved = (response: NodeHttp.ServerResponse, edit: string) =>
+  response
+    .writeHead(200, { "content-type": "application/json; charset=utf-8" })
+    .end(JSON.stringify({ edit }));
+
+/** The path a page reports (absolute, from the dev runtime) relative to the workspace. */
+const relativeTo = (cwd: string, file: string) =>
+  NodePath.isAbsolute(file) ? NodePath.relative(cwd, file) : file;
+
+/**
+ * A text edit where the element is written: its own text child, then the text the component
+ * use around it passes in (`<Button>Save</Button>`). Null when neither holds the text.
+ */
+const textAtLocation = async (
+  cwd: string,
+  app: AppTarget,
+  screen: DesignScreen,
+  edit: TextEdit,
+) => {
+  for (const location of [edit.at, edit.instance]) {
+    if (!location) continue;
+    const target = await writableAppSource(cwd, app, screen, relativeTo(cwd, location.file));
+    if (!target) continue;
+    const source = await NodeFSP.readFile(target.real, "utf8");
+    const ast = parseJsx(source);
+    const element = ast === null ? null : elementAt(ast, location.line, location.column);
+    const at = element === null ? null : childTextAt(element, edit.from);
+    if (at) return { real: target.real, source, at };
+  }
+  return null;
+};
+
 /**
  * A screen's text edit: the text is looked up in the screen's source, then in the app's other
  * source folders, and replaced only where it is written exactly once. Vite's HMR shows the change.
@@ -111,8 +185,15 @@ const editText = async (
   app: AppTarget,
   screen: DesignScreen,
   edit: TextEdit,
-  reply: Reply,
+  log: EditLog,
+  response: NodeHttp.ServerResponse,
 ) => {
+  const reply = replyText(response);
+  const located = await textAtLocation(cwd, app, screen, edit);
+  if (located) {
+    const next = replaceSourceText(located.source, located.at, edit.text);
+    return replySaved(response, await log.save(located.real, located.source, next));
+  }
   const candidates = [
     ...(SOURCE_FILE.test(screen.file) ? [screen.file] : []),
     ...[...(await listSources(cwd, app.sources))].filter((file) => file !== screen.file),
@@ -140,8 +221,8 @@ const editText = async (
       `This text is written in ${found.length} places (${files}). Ask the agent which one to change.`,
     );
   }
-  await replaceFile(hit.real, replaceSourceText(hit.source, hit.at, edit.text));
-  reply(200, "Saved");
+  const next = replaceSourceText(hit.source, hit.at, edit.text);
+  replySaved(response, await log.save(hit.real, hit.source, next));
 };
 
 type Current = {
@@ -149,6 +230,7 @@ type Current = {
   readonly screens: ReadonlyArray<DesignScreen>;
   /** Workspace-relative design tokens file from design.json, or null. */
   readonly tokens: string | null;
+  readonly styling: AppStyling;
 };
 
 /**
@@ -168,6 +250,7 @@ const replyText =
 const handleEdit = async (
   cwd: string,
   current: Current,
+  log: EditLog,
   request: NodeHttp.IncomingMessage,
   response: NodeHttp.ServerResponse,
 ) => {
@@ -180,7 +263,7 @@ const handleEdit = async (
   const screen = current.screens.find((candidate) => new URL(candidate.url).pathname === edit.path);
   if (!current.app || !screen) return reply(404, "This page is not a Design Studio screen.");
   try {
-    await editText(cwd, current.app, screen, edit, reply);
+    await editText(cwd, current.app, screen, edit, log, response);
   } catch {
     reply(500, "Could not save the edit.");
   }
@@ -207,12 +290,42 @@ const writableAppSource = async (
 };
 
 /**
- * `POST /__studio/style`: one style edit from the design panel, written as inline style at the
- * JSX location React reports for the element. The app's dev server shows the change.
+ * The element's Tailwind classes with the edit made: each value as the theme token it matches,
+ * or an arbitrary value. Null when the element is not where the page says.
+ */
+const applyClassEdit = (source: string, edit: JsxStyleEdit, styling: AppStyling) => {
+  const ast = parseJsx(source);
+  const element = ast === null ? null : elementAt(ast, edit.line, edit.column);
+  if (element === null) return null;
+  if (edit.tag !== null && elementName(element).toLowerCase() !== edit.tag) return null;
+  const changes: ClassChanges = {};
+  for (const [property, value] of Object.entries(edit.style) as Array<
+    [DesignStyleProperty, string | null | undefined]
+  >) {
+    if (value === undefined) continue;
+    const suffix = value === null ? null : classSuffix(property, value, edit.tokens?.[property]);
+    if (value !== null && suffix === null) continue;
+    changes[property] = suffix;
+  }
+  const textSizes = new Set(
+    styling.tokens.filter((token) => token.scale === "text").map((token) => token.name),
+  );
+  return editElementClasses(source, element, {
+    changes,
+    variants: (classes) => stateVariant(edit.state ?? null, classes),
+    theme: { textSizes },
+  });
+};
+
+/**
+ * `POST /__studio/style`: one style edit from the design panel, written at the JSX location the
+ * page reports for the element: as Tailwind classes in a Tailwind app, else as inline style.
+ * The app's dev server shows the change.
  */
 const handleStyleEdit = async (
   cwd: string,
   current: Current,
+  log: EditLog,
   request: NodeHttp.IncomingMessage,
   response: NodeHttp.ServerResponse,
 ) => {
@@ -225,14 +338,23 @@ const handleStyleEdit = async (
   const screen = current.screens.find((candidate) => new URL(candidate.url).pathname === edit.path);
   if (!current.app || !screen) return reply(404, "This page is not a Design Studio screen.");
   try {
-    const target = await writableAppSource(cwd, current.app, screen, edit.file);
+    const target = await writableAppSource(cwd, current.app, screen, relativeTo(cwd, edit.file));
     if (!target) {
       return reply(
         422,
         "This element is written outside the app's source. Ask the agent to change it.",
       );
     }
-    const next = applyJsxStyleEdit(await NodeFSP.readFile(target.real, "utf8"), edit);
+    const source = await NodeFSP.readFile(target.real, "utf8");
+    if (current.styling.styling === "tailwind") {
+      const written = applyClassEdit(source, edit, current.styling);
+      if (written === null) return reply(409, `${target.relative} changed. Reload to edit.`);
+      return replySaved(response, await log.save(target.real, source, written));
+    }
+    if (edit.state) {
+      return reply(422, "Inline style can't target a state like hover. Ask the agent.");
+    }
+    const next = applyJsxStyleEdit(source, edit);
     if (next === "changed") return reply(409, `${target.relative} changed. Reload to edit.`);
     if (next === "classes") {
       return reply(
@@ -246,10 +368,40 @@ const handleStyleEdit = async (
         "This element's style is written in a way the studio can't edit. Ask the agent.",
       );
     }
-    await replaceFile(target.real, next);
-    reply(200, "Saved");
+    replySaved(response, await log.save(target.real, source, next));
   } catch {
     reply(500, "Could not save the edit.");
+  }
+};
+
+/**
+ * `POST /__studio/revert`: undo (or redo) one edit, when its file is still as the edit left it
+ * (or found it). Anything else changed the file since, so the edit is no longer the last word.
+ */
+const handleRevert = async (
+  log: EditLog,
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+) => {
+  const reply = replyText(response);
+  if (!isOwnJsonPost(request)) return reply(403, "Forbidden");
+  const body = await readBody(request, 1024);
+  const decoded = body === null ? Option.none() : decodeRevert(body);
+  if (Option.isNone(decoded)) return reply(400, "Bad request");
+  const edit = log.get(decoded.value.edit);
+  if (!edit) return reply(404, "That change is too old to undo here.");
+  const [expected, next] = decoded.value.undo
+    ? [edit.after, edit.before]
+    : [edit.before, edit.after];
+  try {
+    const current = await NodeFSP.readFile(edit.real, "utf8");
+    if (current !== expected) {
+      return reply(409, "The file changed since. Undo it in the file, or ask the agent.");
+    }
+    await replaceFile(edit.real, next);
+    reply(200, "{}");
+  } catch {
+    reply(500, "Could not undo the change.");
   }
 };
 
@@ -401,7 +553,13 @@ export const designSite = (cwd: string, onCrash: () => void) =>
         const upgraded = new Set<NodeNet.Socket>();
         const crashes = makeCrashes(onCrash);
         let stateJson = '{"journeys":[],"roles":[]}';
-        let current: Current = { app: null, screens: [], tokens: null };
+        let current: Current = {
+          app: null,
+          screens: [],
+          tokens: null,
+          styling: { styling: "inline", tokens: [] },
+        };
+        const log = makeEditLog();
         const sessions = new Map<string, InspectSession>();
         const sessionFor = (id: string) => {
           let session = sessions.get(id);
@@ -428,13 +586,16 @@ export const designSite = (cwd: string, onCrash: () => void) =>
               .end("design/design.json declares no app preview.");
           }
           if (request.method === "POST" && url.pathname === "/__studio/edit") {
-            return void handleEdit(realCwd, current, request, response);
+            return void handleEdit(realCwd, current, log, request, response);
+          }
+          if (request.method === "POST" && url.pathname === "/__studio/revert") {
+            return void handleRevert(log, request, response);
           }
           if (request.method === "POST" && url.pathname === "/__studio/crash") {
             return void crashes.handle(request, response);
           }
           if (request.method === "POST" && url.pathname === "/__studio/style") {
-            return void handleStyleEdit(realCwd, current, request, response);
+            return void handleStyleEdit(realCwd, current, log, request, response);
           }
           const sessionId = url.searchParams.get("session");
           if (url.pathname.startsWith(INSPECT_PATH) && !isEditSession(sessionId)) {
@@ -484,8 +645,13 @@ export const designSite = (cwd: string, onCrash: () => void) =>
             return;
           }
           if (url.pathname === "/__studio/tokens.json") {
-            void readTokens(realCwd, current.tokens).then((tokens) =>
-              sendText(response, "application/json; charset=utf-8", JSON.stringify(tokens)),
+            const { styling, tokens } = current.styling;
+            void readTokens(realCwd, current.tokens).then((designTokens) =>
+              sendText(
+                response,
+                "application/json; charset=utf-8",
+                JSON.stringify({ styling, tokens, designTokens }),
+              ),
             );
             return;
           }
@@ -539,8 +705,8 @@ export const designSite = (cwd: string, onCrash: () => void) =>
             stateJson = JSON.stringify({ journeys: state.journeys, roles: state.roles });
             for (const listener of listeners) listener.write("data: state\n\n");
           },
-          setApp: (app: AppTarget | null, tokens: string | null) => {
-            current = { ...current, app, tokens };
+          setApp: (app: AppTarget | null, tokens: string | null, styling: AppStyling) => {
+            current = { ...current, app, tokens, styling };
           },
           crashes: crashes.list,
         };

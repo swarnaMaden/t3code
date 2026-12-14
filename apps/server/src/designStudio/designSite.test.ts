@@ -40,7 +40,10 @@ it.effect("serves the board and its state, and forwards every other path to the 
     const app = yield* appServer;
     const address = app.address();
     const port = typeof address === "object" && address !== null ? address.port : 0;
-    site.setApp({ origin: `http://127.0.0.1:${port}`, sources: [] }, null);
+    site.setApp({ origin: `http://127.0.0.1:${port}`, sources: [] }, null, {
+      styling: "inline",
+      tokens: [],
+    });
     const page = yield* get("/prototype/a/start?state=empty");
     expect(yield* Effect.promise(() => page.text())).toBe("app:/prototype/a/start?state=empty");
     const editing = yield* get("/prototype/a/start?edit=1");
@@ -58,11 +61,21 @@ it.effect("serves the board and its state, and forwards every other path to the 
             file: "src/prototype/a/start.tsx",
             url: `${site.origin}/prototype/a/start`,
             states: ["ready", "empty"],
+            variants: [],
           },
         ],
       },
     ];
-    site.publish({ cwd, initialized: true, origin: site.origin, journeys, roles: [], crashes: [] });
+    site.publish({
+      cwd,
+      initialized: true,
+      origin: site.origin,
+      journeys,
+      roles: [],
+      crashes: [],
+      offSystemCount: 0,
+      offSystem: [],
+    });
     const state = yield* get("/__studio/state.json");
     // The board needs no project path.
     expect(yield* Effect.promise(() => state.json())).toEqual({ journeys, roles: [] });

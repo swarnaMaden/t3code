@@ -14,6 +14,8 @@ const DesignConfigFile = Schema.Struct({
   screens: Schema.optional(Schema.Array(Schema.String)),
   product: Schema.optional(Schema.Array(Schema.String)),
   tokens: Schema.optional(Schema.String),
+  styling: Schema.optional(Schema.Literals(["tailwind", "inline"])),
+  components: Schema.optional(Schema.Array(Schema.String)),
   preview: Schema.optional(
     Schema.Struct({
       command: Schema.optional(Schema.String),
@@ -47,6 +49,10 @@ export interface DesignConfig {
   readonly sources: ReadonlyArray<string>;
   /** Workspace-relative design tokens file (W3C format) the inspector offers, or null. */
   readonly tokens: string | null;
+  /** How the inspector writes styles; null: Tailwind when the app has it, else inline. */
+  readonly styling: "tailwind" | "inline" | null;
+  /** Folders of components screens are built from; empty: the app's `src/components`. */
+  readonly components: ReadonlyArray<string>;
 }
 
 /** A workspace-relative folder, or null when it is absolute or leads out of the workspace. */
@@ -83,20 +89,31 @@ export const parseDesignConfig = (text: string | null): DesignConfig => {
   if (origin !== null) {
     preview = { command: declared?.command?.trim() || null, origin: origin.origin };
   }
+  const declaredFile = Option.getOrUndefined(file);
+  const rawApp = declaredFile?.app?.trim();
+  const app = rawApp === "." ? "." : rawApp === undefined ? null : workspaceDir(rawApp);
   const sources = [...roots];
-  for (const raw of Option.match(file, { onNone: () => [], onSome: (f) => f.product ?? [] })) {
+  // The app's own source too, so an edit can reach a shared component the designer chose.
+  const extra = [
+    ...(declaredFile?.product ?? []),
+    ...(app === null ? [] : [NodePath.posix.join(app, "src")]),
+  ];
+  for (const raw of extra) {
     const dir = workspaceDir(raw);
     if (dir !== null && !sources.includes(dir)) sources.push(dir);
   }
-  const declaredFile = Option.getOrUndefined(file);
-  const app = declaredFile?.app?.trim();
   const tokens = declaredFile?.tokens;
   return {
     declared: text !== null,
-    app: app === "." ? "." : app === undefined ? null : workspaceDir(app),
+    app,
     roots,
     preview,
     sources,
     tokens: tokens === undefined ? null : workspaceDir(tokens),
+    styling: declaredFile?.styling ?? null,
+    components: (declaredFile?.components ?? []).flatMap((dir) => {
+      const folder = workspaceDir(dir);
+      return folder === null ? [] : [folder];
+    }),
   };
 };

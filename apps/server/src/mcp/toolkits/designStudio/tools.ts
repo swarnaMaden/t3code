@@ -1,4 +1,9 @@
-import { DesignStudioState, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  DesignComponent,
+  DesignStudioState,
+  DesignStyling,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
@@ -21,7 +26,7 @@ const shared = {
 const DesignStateTool = Tool.make("design_state", {
   ...shared,
   description:
-    "Read this thread's Design Studio prototypes: React screens under the app's dev-only `/prototype/*` routes, by journey, with their files, mock states and roles, screens that crashed in the preview, and the guide for writing them. A screen opens at its `url`; `?state=`, `?as=` and `?theme=` pick its mock state, role and theme. Call before creating or editing prototypes.",
+    "Read this thread's Design Studio prototypes: React screens under the app's dev-only `/prototype/*` routes, by journey, with their files, mock states, variants and roles, screens that crashed in the preview, and the guide for writing them. A screen opens at its `url`; `?variant=`, `?state=`, `?as=` and `?theme=` pick its variant, mock state, role and theme. Call before creating or editing prototypes.",
   success: Schema.Struct({ state: DesignStudioState, guide: Schema.String }),
 })
   .annotate(Tool.Title, "Read design prototypes")
@@ -42,4 +47,25 @@ const DesignInitTool = Tool.make("design_init", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileDesignStudioOff);
 
-export const DesignStudioToolkit = Toolkit.make(DesignStateTool, DesignInitTool);
+const DesignComponentsTool = Tool.make("design_components", {
+  ...shared,
+  description:
+    "List the app's design system: its components (import path, props and variants, use) and tokens by scale (Tailwind class names, or CSS variables). Build prototype screens from these, not raw markup or arbitrary values.",
+  success: Schema.Struct({
+    styling: DesignStyling,
+    components: Schema.Array(DesignComponent),
+    /** Token names by scale, e.g. `color: "primary, muted-foreground, …"`. */
+    tokens: Schema.Record(Schema.String, Schema.String),
+  }),
+})
+  .annotate(Tool.Title, "Read the design system")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileDesignStudioOff);
+
+export const DesignStudioToolkit = Toolkit.make(
+  DesignStateTool,
+  DesignInitTool,
+  DesignComponentsTool,
+);

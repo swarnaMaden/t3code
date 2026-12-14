@@ -379,6 +379,8 @@ import {
   DesignStudioError,
   DesignStudioInput,
   DesignStudioState,
+  DesignSystem,
+  DesignVariantInput,
 } from "./designStudio.ts";
 import {
   DeviceActionInput,
@@ -613,6 +615,8 @@ export const WS_METHODS = {
   designStudioInit: "designStudio.init",
   designStudioInspect: "designStudio.inspect",
   designStudioInspectCommand: "designStudio.inspectCommand",
+  designStudioComponents: "designStudio.components",
+  designStudioVariant: "designStudio.variant",
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
   previewClose: "preview.close",
@@ -2202,6 +2206,19 @@ const WsDesignStudioInspectCommandRpc = Rpc.make(WS_METHODS.designStudioInspectC
   error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
 });
 
+// The project's components and tokens, scanned once per change.
+const WsDesignStudioComponentsRpc = Rpc.make(WS_METHODS.designStudioComponents, {
+  payload: DesignStudioInput,
+  success: DesignSystem,
+  error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
+});
+
+// Makes a screen variant the default, or deletes it.
+const WsDesignStudioVariantRpc = Rpc.make(WS_METHODS.designStudioVariant, {
+  payload: DesignVariantInput,
+  error: Schema.Union([DesignStudioError, EnvironmentAuthorizationError]),
+});
+
 const WsPreviewOpenRpc = Rpc.make(WS_METHODS.previewOpen, {
   payload: PreviewOpenInput,
   success: PreviewSessionSnapshot,
@@ -2958,6 +2975,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsDesignStudioInitRpc,
   WsDesignStudioInspectRpc,
   WsDesignStudioInspectCommandRpc,
+  WsDesignStudioComponentsRpc,
+  WsDesignStudioVariantRpc,
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
   WsPreviewCloseRpc,

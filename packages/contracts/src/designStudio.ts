@@ -19,6 +19,11 @@ export const DesignScreen = Schema.Struct({
   url: TrimmedNonEmptyString,
   /** The screen's mock exports (`ready`, `empty`, ...), in source order. Empty without mocks. */
   states: Schema.Array(TrimmedNonEmptyString),
+  /**
+   * Other versions of the screen: `<id>--<variant>.tsx` files next to it, opened with
+   * `?variant=<variant>`. They share the screen's route and mocks.
+   */
+  variants: Schema.Array(TrimmedNonEmptyString),
 });
 export type DesignScreen = typeof DesignScreen.Type;
 
@@ -41,6 +46,23 @@ export const DesignCrash = Schema.Struct({
 });
 export type DesignCrash = typeof DesignCrash.Type;
 
+/**
+ * A value in a prototype that is not from the design system: an arbitrary Tailwind value
+ * (`p-[13px]`), a raw hex color or a raw pixel length.
+ */
+export const DesignLintIssue = Schema.Struct({
+  kind: Schema.Literals(["arbitrary", "hex", "px"]),
+  /** Workspace-relative file. */
+  file: Schema.String,
+  line: Schema.Int,
+  /** The value as written, e.g. `p-[13px]`. */
+  text: Schema.String,
+});
+export type DesignLintIssue = typeof DesignLintIssue.Type;
+
+/** At most this many lint issues are listed; `offSystemCount` still counts them all. */
+export const DESIGN_LINT_LIMIT = 100;
+
 export const DesignStudioState = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   /** `design/design.json` declares the app's preview, so screens have somewhere to open. */
@@ -52,6 +74,10 @@ export const DesignStudioState = Schema.Struct({
   roles: Schema.Array(TrimmedNonEmptyString),
   /** Screens whose last load crashed and has not recovered. */
   crashes: Schema.Array(DesignCrash),
+  /** How many values in the prototypes are off the design system. */
+  offSystemCount: Schema.Int,
+  /** The first of them, by file. */
+  offSystem: Schema.Array(DesignLintIssue),
 });
 export type DesignStudioState = typeof DesignStudioState.Type;
 
@@ -59,6 +85,64 @@ export const DesignStudioInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
 });
 export type DesignStudioInput = typeof DesignStudioInput.Type;
+
+/** Makes a screen's variant its default (the old default is kept as a variant), or deletes it. */
+export const DesignVariantInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  journey: TrimmedNonEmptyString,
+  screen: TrimmedNonEmptyString,
+  variant: TrimmedNonEmptyString,
+  action: Schema.Literals(["promote", "delete"]),
+});
+export type DesignVariantInput = typeof DesignVariantInput.Type;
+
+/** A component the project's screens should be built from. */
+export const DesignComponent = Schema.Struct({
+  /** Export name, e.g. `Button`. */
+  name: Schema.String,
+  /** Workspace-relative file, and how a screen imports it when the app has an alias (`@/components/ui/button`). */
+  file: Schema.String,
+  importPath: Schema.String,
+  /** Props in short, e.g. `variant: default | destructive | outline; size: sm | lg; asChild`. */
+  props: Schema.String,
+  /** One line on what it is for: its doc comment, or empty. */
+  use: Schema.String,
+});
+export type DesignComponent = typeof DesignComponent.Type;
+
+/** A design-system value: a Tailwind theme entry, or a CSS custom property / design.json token. */
+export const DesignSystemToken = Schema.Struct({
+  /** What a class or picker calls it: `4`, `primary`, `lg`; `--space-4` for a CSS variable. */
+  name: Schema.String.check(Schema.isMaxLength(200)),
+  scale: Schema.Literals([
+    "spacing",
+    "color",
+    "radius",
+    "text",
+    "weight",
+    "leading",
+    "opacity",
+    "border",
+  ]),
+  /** A CSS value a page can resolve: `calc(var(--spacing) * 4)`, `var(--color-primary)`, `0.5rem`. */
+  value: Schema.String.check(Schema.isMaxLength(200)),
+});
+export type DesignSystemToken = typeof DesignSystemToken.Type;
+
+/**
+ * How the inspector writes styles: Tailwind classes when the app uses Tailwind (or design.json
+ * says `"styling": "tailwind"`), inline style otherwise.
+ */
+export const DesignStyling = Schema.Literals(["tailwind", "inline"]);
+export type DesignStyling = typeof DesignStyling.Type;
+
+/** The project's design system: what screens should be built from. */
+export const DesignSystem = Schema.Struct({
+  styling: DesignStyling,
+  components: Schema.Array(DesignComponent),
+  tokens: Schema.Array(DesignSystemToken),
+});
+export type DesignSystem = typeof DesignSystem.Type;
 
 export class DesignStudioError extends Schema.TaggedError<DesignStudioError>()(
   "DesignStudioError",
@@ -84,10 +168,20 @@ const DESIGN_STYLE_PROPERTIES = [
   "padding-bottom",
   "padding-left",
   "gap",
+  "display",
+  "flex-direction",
+  "align-items",
+  "justify-content",
   "border-radius",
+  "border-width",
+  "border-style",
+  "border-color",
   "font-size",
+  "font-weight",
+  "line-height",
   "background-color",
   "color",
+  "opacity",
 ] as const;
 export const DesignStyleProperty = Schema.Literals(DESIGN_STYLE_PROPERTIES);
 export type DesignStyleProperty = typeof DesignStyleProperty.Type;
@@ -107,15 +201,31 @@ export type DesignStyleChanges = typeof DesignStyleChanges.Type;
 
 export const DesignEditSession = Schema.String.check(Schema.isPattern(/^[\w-]{16,64}$/));
 
-/** A token the inspector offers: a CSS custom property the screen loads, or one from design.json. */
+/**
+ * A token the inspector offers: a Tailwind theme value, a CSS custom property the screen loads,
+ * or one from design.json.
+ */
 export const DesignToken = Schema.Struct({
-  /** `--space-4` for CSS, `space.4` from design.json. */
+  /** `4` or `primary` in Tailwind, `--space-4` for CSS, `space.4` from design.json. */
   name: Schema.String.check(Schema.isMaxLength(200)),
+  /** As the screen resolves it: `16px`, `#2563eb`. */
   value: Schema.String.check(Schema.isMaxLength(200)),
-  /** The screen loads it, so a change writes `var(<name>)`; otherwise its value is written. */
+  /** The screen loads it, so an inline change writes `var(<name>)`; otherwise its value. */
   css: Schema.Boolean,
+  /** Which properties it is for; guessed from the name when absent. */
+  scale: Schema.optional(DesignSystemToken.fields.scale),
 });
 export type DesignToken = typeof DesignToken.Type;
+
+/** An interaction state the inspector shows and edits, like DevTools' `:hov`. */
+export const DesignForcedState = Schema.Literals(["hover", "focus", "active", "disabled"]);
+export type DesignForcedState = typeof DesignForcedState.Type;
+
+const DesignSourceLocation = Schema.Struct({
+  file: Schema.String.check(Schema.isMaxLength(500)),
+  line: Schema.NullOr(Schema.Int),
+  column: Schema.NullOr(Schema.Int),
+});
 
 export const DesignSelection = Schema.Struct({
   /** Increments with each selection; a command for another one is ignored. */
@@ -133,13 +243,24 @@ export const DesignSelection = Schema.Struct({
   /** The component the element belongs to, when the page knows. */
   component: Schema.NullOr(Schema.String.check(Schema.isMaxLength(200))),
   /** Where the element is written, for the agent. */
-  source: Schema.NullOr(
-    Schema.Struct({
-      file: Schema.String.check(Schema.isMaxLength(500)),
-      line: Schema.NullOr(Schema.Int),
-      column: Schema.NullOr(Schema.Int),
-    }),
+  source: Schema.NullOr(DesignSourceLocation),
+  /**
+   * Where the component that draws this element is used on the screen, e.g. `<Button>` in the
+   * screen's file, when the element itself is written inside the component's file. Edits go
+   * here (this one instance) unless `scope` is `component`.
+   */
+  instance: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        ...DesignSourceLocation.fields,
+        component: Schema.String.check(Schema.isMaxLength(200)),
+      }),
+    ),
   ),
+  /** Where edits go: the instance on the screen, or the component's own source. */
+  scope: Schema.optional(Schema.Literals(["instance", "component"])),
+  /** The interaction state shown and edited; null for the element at rest. */
+  state: Schema.optional(Schema.NullOr(DesignForcedState)),
   selector: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
   htmlPreview: Schema.String.check(Schema.isMaxLength(2000)),
   /** Computed values, colors as `#rrggbb` or `#rrggbbaa`. */
@@ -161,6 +282,8 @@ export const DesignInspectEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("tokens"),
     tokens: Schema.Array(DesignToken).check(Schema.isMaxLength(2000)),
+    /** How saves are written. Optional so a panel newer than the screen's editor still reads it. */
+    styling: Schema.optional(DesignStyling),
   }),
   Schema.Struct({ type: Schema.Literal("selection"), selection: Schema.NullOr(DesignSelection) }),
   /** A save failed; the screen has gone back to the saved value. */
@@ -179,6 +302,19 @@ export const DesignInspectCommand = Schema.Union([
     selection: Schema.Int,
     style: DesignStyleChanges,
     commit: Schema.Boolean,
+    /** The token picked for a property, so two tokens with one value aren't confused. */
+    tokens: Schema.optional(Schema.Record(DesignStyleProperty, Schema.optionalKey(Schema.String))),
+  }),
+  /** Shows and edits the selected element in an interaction state; null goes back to rest. */
+  Schema.Struct({
+    type: Schema.Literal("state"),
+    selection: Schema.Int,
+    state: Schema.NullOr(DesignForcedState),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("scope"),
+    selection: Schema.Int,
+    scope: Schema.Literals(["instance", "component"]),
   }),
   Schema.Struct({
     type: Schema.Literal("select"),
