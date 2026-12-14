@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { entryFromIndexHtml, relativeImport, wireEntry } from "./reactApp.ts";
+import { entryFromIndexHtml, relativeImport, viteBase, wireEntry } from "./reactApp.ts";
 
 describe("entryFromIndexHtml", () => {
   it("finds the app's module script", () => {
@@ -33,5 +33,17 @@ createRoot(document.getElementById("root")!).render(
   it("leaves an entry it cannot wrap safely to the agent", () => {
     expect(wireEntry(MAIN.replace("<Root />", "<Root theme={theme} />"), "./prototype")).toBeNull();
     expect(wireEntry(`${MAIN}\nrender(<Root />);`, "./prototype")).toBeNull();
+  });
+});
+
+describe("viteBase", () => {
+  it("reads a literal base, and falls back to / where Vite serves dev from /", () => {
+    expect(viteBase(`export default defineConfig(({ mode }) => ({\n  base: '/teams/',\n}));`)).toBe(
+      "/teams/",
+    );
+    expect(viteBase(`base: "/teams"`)).toBe("/teams/");
+    expect(viteBase(`base: "./"`)).toBe("/");
+    expect(viteBase(`base: process.env.BASE_PATH`)).toBe("/");
+    expect(viteBase(`plugins: [react()]`)).toBe("/");
   });
 });

@@ -33,8 +33,10 @@ const mocks = import.meta.glob<Module>("${design}/mocks/*/*.ts");
 const roles = import.meta.glob<Module>("${design}/mocks/roles.ts");
 const config = import.meta.glob<Module>("${design}/design.json", { eager: true, import: "default" });
 
+// The app's Vite base, "/" or e.g. "/teams/"; screen routes are written without it.
+const BASE = import.meta.env.BASE_URL;
 const params = new URLSearchParams(location.search);
-const [, journey = "", screen = ""] = /^\/prototype\/([^/]+)\/([^/]+)\/?$/.exec(location.pathname) ?? [];
+const [, journey = "", screen = ""] = /^prototype\/([^/]+)\/([^/]+)\/?$/.exec(location.pathname.slice(BASE.length)) ?? [];
 const variant = params.get("variant");
 const screenFile = screen + (variant ? "--" + variant : "") + ".tsx";
 const loadScreen = screens["./" + journey + "/" + screenFile];
@@ -49,6 +51,16 @@ function report(crash: Crash | null) {
   }).catch(() => undefined);
 }
 report(null);
+
+// Screens link with base-free hrefs ("/prototype/<journey>/<id>"); under a base, follow them there.
+if (BASE !== "/") {
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("a") : null;
+    if (!link || link.origin !== location.origin || !link.pathname.startsWith("/prototype/")) return;
+    event.preventDefault();
+    location.assign(BASE + link.pathname.slice(1) + link.search + link.hash);
+  });
+}
 
 function applyTheme() {
   const theme = params.get("theme");
@@ -91,15 +103,23 @@ const mocksReady = (async () => {
   const scenarios = (await mocks["${design}/mocks/" + journey + "/" + screen + ".ts"]?.()) ?? {};
   const people = (await roles["${design}/mocks/roles.ts"]?.()) ?? {};
   const worker = setupWorker();
-  await worker.start({ onUnhandledRequest: "bypass", quiet: true });
+  await worker.start({
+    onUnhandledRequest: "bypass",
+    quiet: true,
+    serviceWorker: { url: BASE + "mockServiceWorker.js" },
+  });
   await controlledByWorker();
   worker.use(...handlers(scenarios, params.get("state") ?? "ready"), ...handlers(people, params.get("as")));
 })();
 
 /** The first app file in an error's stack or message, e.g. "/src/prototype/example/tasks.tsx". */
 function fileOf(error: Error): string | null {
-  const match = /https?:\/\/[^/\s]+(\/(?!node_modules\/|@)[^?:\s)]+)/.exec((error.stack ?? "") + "\n" + error.message);
-  return match?.[1] ?? null;
+  const text = (error.stack ?? "") + "\n" + error.message;
+  for (const [, path = ""] of text.matchAll(/https?:\/\/[^/\s]+(\/[^?:\s)]+)/g)) {
+    const file = path.startsWith(BASE) ? "/" + path.slice(BASE.length) : path;
+    if (!/^\/(node_modules\/|@)/.test(file)) return file;
+  }
+  return null;
 }
 
 class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -187,7 +207,8 @@ const StudioRoot = import.meta.env.DEV ? lazy(() => import("./StudioRoot")) : nu
 
 /** In dev, /prototype/* paths show Design Studio screens; every other path shows the app. */
 export function WithPrototypes(props: { children: ReactNode }) {
-  if (StudioRoot === null || !location.pathname.startsWith("/prototype/")) return props.children;
+  const prototype = import.meta.env.BASE_URL + "prototype/";
+  if (StudioRoot === null || !location.pathname.startsWith(prototype)) return props.children;
   return (
     <Suspense fallback={null}>
       <StudioRoot />
@@ -205,12 +226,15 @@ export const STUDIO_SOURCE_MARKER =
  * swaps React's JSX dev runtime for one that tags elements with where they are written, which
  * every React version and JSX transform passes to it. Builds and tests never load it.
  */
-export const STUDIO_SOURCE_TS = String.raw`${STUDIO_SOURCE_MARKER}
+export const studioSourceTs = (design: string) => String.raw`${STUDIO_SOURCE_MARKER}
 //
 // Dev server only (not builds, not tests): each DOM element written in the app gets
 // data-t3-src="<file>:<line>:<column>", and each component element (<Button>) records where it is
-// used, so Design Studio's design panel changes the exact place an element is written.
-import type { Plugin } from "vite";
+// used, so Design Studio's design panel changes the exact place an element is written. It also
+// lets the dev server read design/ (mocks, design.json) when that folder is outside the app.
+import { searchForWorkspaceRoot, type Plugin } from "vite";
+
+const DESIGN = decodeURIComponent(new URL("${design}/", import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
 
 const RUNTIME = "\0t3-studio-jsx-dev-runtime";
 
@@ -230,11 +254,29 @@ const RUNTIME_CODE = [
 ].join("\n");
 
 export function studioSource(): Plugin {
+  let root = ".";
   return {
     name: "t3-studio-source",
     enforce: "pre",
     apply: (_config, env) => env.command === "serve" && env.mode !== "test",
+    // Setting fs.allow drops Vite's own workspace root, so it is kept beside design/.
+    config: (config) => ({
+      server: {
+        fs: {
+          allow: config.server?.fs?.allow
+            ? [DESIGN]
+            : [searchForWorkspaceRoot(config.root ?? "."), DESIGN],
+        },
+      },
+    }),
+    configResolved(resolved) {
+      root = resolved.root;
+    },
     resolveId(id, importer) {
+      // design/ may sit outside the app, above its node_modules: resolve its packages from the app.
+      if (importer?.startsWith(DESIGN) && /^[\w@]/.test(id)) {
+        return this.resolve(id, root + "/index.html", { skipSelf: true });
+      }
       if (id !== "react/jsx-dev-runtime" || !importer || importer === RUNTIME) return null;
       return importer.includes("/node_modules/") ? null : RUNTIME;
     },

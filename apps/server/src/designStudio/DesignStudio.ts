@@ -235,6 +235,15 @@ const make = Effect.gen(function* () {
     lint: Array<DesignLintIssue> = [],
   ) {
     const journeys: Array<DesignJourney> = [];
+    // Routes in journey.json leave out the app's Vite base; its URLs carry it.
+    let base = "/";
+    for (const file of ReactApp.viteConfigFiles) {
+      const source = yield* readText(cwd, posixJoin(appOf(config), file));
+      if (source === null) continue;
+      base = ReactApp.viteBase(source);
+      break;
+    }
+    const origin = siteOrigin + base.slice(0, -1);
     for (const root of config.roots) {
       const names = (yield* listDirectory(cwd, root)) ?? [];
       for (const name of names.toSorted()) {
@@ -254,7 +263,7 @@ const make = Effect.gen(function* () {
           files,
           journeyJson,
           statesById,
-          origin: siteOrigin,
+          origin,
         });
         if (journey.screens.length > 0) journeys.push(journey);
         for (const file of files.toSorted()) {
@@ -776,14 +785,14 @@ const make = Effect.gen(function* () {
 
     const studioRootPath = posixJoin(prototypes, "StudioRoot.tsx");
     const studioRoot = yield* readText(cwd, studioRootPath);
+    const design = NodePath.posix.relative(prototypes, DESIGN_STUDIO_FOLDER);
     if (studioRoot === null || studioRoot.startsWith(Templates.STUDIO_ROOT_MARKER)) {
-      const design = NodePath.posix.relative(prototypes, DESIGN_STUDIO_FOLDER);
       yield* writeFile(cwd, studioRootPath, Templates.studioRootTsx(design), true);
     }
     const pluginPath = posixJoin(prototypes, "studioSource.ts");
     const plugin = yield* readText(cwd, pluginPath);
     if (plugin === null || plugin.startsWith(Templates.STUDIO_SOURCE_MARKER)) {
-      yield* writeFile(cwd, pluginPath, Templates.STUDIO_SOURCE_TS, true);
+      yield* writeFile(cwd, pluginPath, Templates.studioSourceTs(design), true);
     }
     yield* writeFile(cwd, posixJoin(prototypes, "index.tsx"), Templates.PROTOTYPE_INDEX_TSX, false);
     yield* writeFile(cwd, ROLES_FILE, Templates.ROLES_TS, false);
