@@ -150,6 +150,8 @@ const posixJoin = (...parts: ReadonlyArray<string>) => NodePath.posix.join(...pa
 const SCAN_TTL_MS = 5_000;
 const MAX_COMPONENT_FILES = 400;
 const COMPONENT_FILE = /\.(tsx|jsx)$/;
+/** The alias a tsconfig `paths` entry maps to the app's source: `"$/*": ["src/*"]` gives `$`. */
+const SRC_ALIAS = /"([^"*]+)\/\*"\s*:\s*\[\s*"(?:\.\/)?src\/\*"/;
 /** An npm package name, scoped or not. */
 const PACKAGE_NAME = /^(@[\w.-]+\/)?[\w.-]+$/;
 const NOT_COMPONENT_FILE = /\.(test|spec|stories)\.[jt]sx$/;
@@ -857,11 +859,11 @@ const make = Effect.gen(function* () {
     Map<string, { readonly mtime: number; readonly components: ReadonlyArray<DesignComponent> }>
   >();
 
-  /** `@/components/ui/button` when the app maps `@/*` to `src/*`, else the workspace path. */
-  const importPathFor = (file: string, app: string, aliased: boolean) => {
+  /** `@/components/ui/button` when the app maps an alias such as `@/*` to `src/*`, else the workspace path. */
+  const importPathFor = (file: string, app: string, alias: string | null) => {
     const bare = file.replace(COMPONENT_FILE, "");
     const src = posixJoin(app, "src") + "/";
-    return aliased && bare.startsWith(src) ? `@/${bare.slice(src.length)}` : bare;
+    return alias !== null && bare.startsWith(src) ? `${alias}/${bare.slice(src.length)}` : bare;
   };
 
   /**
@@ -914,9 +916,10 @@ const make = Effect.gen(function* () {
       const app = appOf(config);
       const folders =
         config.components.length > 0 ? config.components : [posixJoin(app, "src", "components")];
-      let aliased = false;
+      let alias: string | null = null;
       for (const tsconfig of ["tsconfig.json", "tsconfig.app.json"]) {
-        aliased ||= ((yield* readText(cwd, posixJoin(app, tsconfig))) ?? "").includes('"@/*"');
+        const text = (yield* readText(cwd, posixJoin(app, tsconfig))) ?? "";
+        alias ??= SRC_ALIAS.exec(text)?.[1] ?? null;
       }
       const cache = componentCache.get(cwd) ?? new Map();
       componentCache.set(cwd, cache);
@@ -950,7 +953,7 @@ const make = Effect.gen(function* () {
           const text = (yield* readText(cwd, file)) ?? "";
           const scanned = scanComponentFile(text, {
             file,
-            importPath: importPathFor(file, app, aliased),
+            importPath: importPathFor(file, app, alias),
           });
           cache.set(file, { mtime, components: scanned });
           found.push(...scanned);
