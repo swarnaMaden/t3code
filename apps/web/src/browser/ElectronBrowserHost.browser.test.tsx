@@ -161,4 +161,31 @@ describe("ElectronBrowserHost", () => {
     expect(after).toHaveLength(2);
     expect(after.every((node, index) => node.isSameNode(before[index]!))).toBe(true);
   });
+
+  // A missed registration makes the server stream the tab as blurry frames with no element picking.
+  it("registers a webview whose guest id is not readable yet when it attaches", async () => {
+    using _state = setup();
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [snapshot("tab_1", "2026-01-01T00:00:01.000Z")],
+      serverEpoch: "server-a",
+      revision: 1,
+    });
+    await using screen = await renderHost();
+    using _timers = fakeTimers();
+    const webview = screen.container.querySelector("webview")!;
+    let guestId: number | null = null;
+    Object.assign(webview, {
+      getWebContentsId: () => {
+        if (guestId === null) throw new Error("The WebView must be attached to the DOM");
+        return guestId;
+      },
+    });
+
+    webview.dispatchEvent(new Event("did-attach"));
+    await vi.advanceTimersByTimeAsync(0);
+    guestId = 42;
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(mocks.registerWebview).toHaveBeenCalledWith(expect.any(String), 42);
+  });
 });

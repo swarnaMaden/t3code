@@ -53,6 +53,20 @@ interface ElectronWebview extends HTMLElement {
   executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
 }
 
+// Electron can fire `did-attach` a few ms before the element knows its guest id, and reads throw
+// until then. A missed read leaves `dom-ready` as the only retry, which a slow dev server delays
+// past the server's attach timeout, so it falls back to streamed frames.
+const readGuestWebContentsId = async (webview: ElectronWebview) => {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      return webview.getWebContentsId();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  return null;
+};
+
 declare global {
   interface HTMLElementTagNameMap {
     webview: ElectronWebview;
@@ -177,8 +191,9 @@ export function HostedBrowserWebview(props: {
           // Tab creation and webview attachment use separate effects; wait to avoid PreviewTabNotFoundError.
           await lease.ready;
           if (disposed || webviewRef.current !== webview) return;
-          const webContentsId = webview.getWebContentsId();
-          if (Number.isInteger(webContentsId) && webContentsId > 0) {
+          const webContentsId = await readGuestWebContentsId(webview);
+          if (disposed || webviewRef.current !== webview) return;
+          if (webContentsId !== null && Number.isInteger(webContentsId) && webContentsId > 0) {
             await bridge.registerWebview(runtimeTabId, webContentsId);
             registeredWebContentsId = webContentsId;
             withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, reportedShown()));
