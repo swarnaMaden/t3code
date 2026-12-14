@@ -51,7 +51,7 @@ export interface DesignConfig {
   readonly tokens: string | null;
   /** How the inspector writes styles; null: Tailwind when the app has it, else inline. */
   readonly styling: "tailwind" | "inline" | null;
-  /** Folders of components screens are built from; empty: the app's `src/components`. */
+  /** Folders, or installed packages (`@acme/ui`), of components screens are built from; empty: the app's `src/components`. */
   readonly components: ReadonlyArray<string>;
 }
 

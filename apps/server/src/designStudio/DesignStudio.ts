@@ -41,7 +41,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
-import { lintSource, scanComponentFile } from "./designComponents.ts";
+import {
+  declaredPackageComponents,
+  lintSource,
+  packageTypesEntry,
+  scanComponentFile,
+} from "./designComponents.ts";
 import { DESIGN_CONFIG_FILE, type DesignConfig, parseDesignConfig } from "./designConfig.ts";
 import { type AppStyling, designSite } from "./designSite.ts";
 import * as ReactApp from "./reactApp.ts";
@@ -145,6 +150,8 @@ const posixJoin = (...parts: ReadonlyArray<string>) => NodePath.posix.join(...pa
 const SCAN_TTL_MS = 5_000;
 const MAX_COMPONENT_FILES = 400;
 const COMPONENT_FILE = /\.(tsx|jsx)$/;
+/** An npm package name, scoped or not. */
+const PACKAGE_NAME = /^(@[\w.-]+\/)?[\w.-]+$/;
 const NOT_COMPONENT_FILE = /\.(test|spec|stories)\.[jt]sx$/;
 const SCREEN_FILE = /\.(tsx|jsx)$/;
 
@@ -857,6 +864,48 @@ const make = Effect.gen(function* () {
     return aliased && bare.startsWith(src) ? `@/${bare.slice(src.length)}` : bare;
   };
 
+  /**
+   * A design.json `components` entry that names an installed package (`@acme/ui`, `@acme/ui/v2`):
+   * where it is, its manifest, and its declaration entry. Null for a folder entry.
+   */
+  const installedPackage = Effect.fn("DesignStudio.installedPackage")(function* (
+    cwd: string,
+    app: string,
+    entry: string,
+  ) {
+    const parts = entry.split("/");
+    const size = entry.startsWith("@") ? 2 : 1;
+    const name = parts.slice(0, size).join("/");
+    if (parts.length < size || !PACKAGE_NAME.test(name)) return null;
+    const subpath = parts.length > size ? `./${parts.slice(size).join("/")}` : ".";
+    for (const root of [posixJoin(app, "node_modules", name), posixJoin("node_modules", name)]) {
+      const manifest = yield* readText(cwd, posixJoin(root, "package.json"));
+      if (manifest === null) continue;
+      const types = packageTypesEntry(manifest, subpath);
+      return types === null ? null : { importPath: entry, manifest, types: posixJoin(root, types) };
+    }
+    return null;
+  });
+
+  /** A package's components, kept while its installed manifest is the same. */
+  const packageCache = new Map<
+    string,
+    { readonly manifest: string; readonly components: ReadonlyArray<DesignComponent> }
+  >();
+  const packageComponents = Effect.fn("DesignStudio.packageComponents")(function* (
+    cwd: string,
+    pkg: { readonly importPath: string; readonly manifest: string; readonly types: string },
+  ) {
+    const key = NodePath.join(cwd, pkg.types);
+    const hit = packageCache.get(key);
+    if (hit && hit.manifest === pkg.manifest) return hit.components;
+    const components = yield* declaredPackageComponents(pkg.types, pkg.importPath, (file) =>
+      readText(cwd, file),
+    );
+    packageCache.set(key, { manifest: pkg.manifest, components });
+    return components;
+  });
+
   const components: DesignStudio["Service"]["components"] = Effect.fn("DesignStudio.components")(
     function* (input) {
       yield* guard(input.cwd);
@@ -874,6 +923,11 @@ const make = Effect.gen(function* () {
       const found: Array<DesignComponent> = [];
       const seen = new Set<string>();
       for (const folder of folders) {
+        const pkg = yield* installedPackage(cwd, app, folder);
+        if (pkg !== null) {
+          found.push(...(yield* packageComponents(cwd, pkg)));
+          continue;
+        }
         const entries = yield* fs
           .readDirectory(NodePath.join(cwd, folder), { recursive: true })
           .pipe(Effect.orElseSucceed(() => []));
