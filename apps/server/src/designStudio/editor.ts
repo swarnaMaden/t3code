@@ -422,6 +422,7 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     forcedState = null;
     scope = "instance";
     selected = el;
+    selectedHover = !!el && el.matches(":hover");
     selectionId += 1;
     gesture = {};
     if (el) { resizes.observe(el); sendTokens(); }
@@ -676,13 +677,29 @@ export const STUDIO_EDITOR_JS = String.raw`(function () {
     var el = target instanceof Element ? target : null;
     return el && el !== host && el !== document.documentElement ? el : null;
   }
+  // The pointer is over an element when it is selected, so the panel first reads its :hover
+  // styles. Read again once hover changes and the element's transition has ended.
+  var selectedHover = false;
+  var hoverReport = 0;
+  function checkSelectedHover() {
+    if (!selected || forcedState) return;
+    var now = selected.matches(":hover");
+    if (now === selectedHover) return;
+    selectedHover = now;
+    var longest = getComputedStyle(selected).transitionDuration.split(",").reduce(function (max, part) {
+      return Math.max(max, parseFloat(part) * (/ms/.test(part) ? 1 : 1000) || 0);
+    }, 0);
+    clearTimeout(hoverReport);
+    hoverReport = setTimeout(reportSelection, Math.min(longest, 1000) + 50);
+  }
   addEventListener("mouseover", function (e) {
+    checkSelectedHover();
     if (editing) return;
     hovered = elementAt(e.target);
     redraw();
   }, true);
   addEventListener("mouseout", function (e) {
-    if (!e.relatedTarget) { hovered = null; redraw(); }
+    if (!e.relatedTarget) { hovered = null; redraw(); checkSelectedHover(); }
   }, true);
   addEventListener("click", function (e) {
     e.preventDefault();

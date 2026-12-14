@@ -95,9 +95,10 @@ function shownToken(props: FieldProps) {
   if (props.styling === "tailwind") {
     const value = selection.values[property];
     const token = tokenForValue(property, value, tokens);
-    const transparent = /^#[\da-f]{6}00$/i.test(value);
+    // Keywords such as `normal` and `auto` are CSS defaults, not design values.
+    const neutral = /^#[\da-f]{6}00$/i.test(value) || /^[a-z-]+$/.test(value);
     const offSystem =
-      token === null && !transparent && tokens.length > 0 && MARKS_OFF_SYSTEM.has(property);
+      token === null && !neutral && tokens.length > 0 && MARKS_OFF_SYSTEM.has(property);
     return { token, offSystem };
   }
   return { token: tokenOf(selection.own[property] ?? undefined, tokens), offSystem: false };
@@ -169,10 +170,19 @@ function LengthField(
   const commit = (value: string | null, tokens?: PickedTokens) =>
     props.commit({ ...(value === null ? {} : props.with), [property]: value }, tokens);
   const set = (value: string | null) => commit(value);
+  const pick = (picked: DesignToken | null) =>
+    picked === null
+      ? set(null)
+      : props.styling === "tailwind"
+        ? commit(picked.value, { [property]: picked.name })
+        : set(writtenValue(picked));
   const submitDraft = () => {
     if (draft === null) return;
     setDraft(null);
     const trimmed = draft.trim();
+    // The field shows token names, so typing one picks it: "6" is spacing 6, "6px" is 6px.
+    const named = offered.find((candidate) => tokenLabel(candidate) === trimmed);
+    if (named) return pick(named);
     const value = /^-?[\d.]+$/.test(trimmed)
       ? format.write(clamp(Number(trimmed)))
       : typedValue(trimmed);
@@ -250,13 +260,7 @@ function LengthField(
         current={token}
         clearable={props.styling === "tailwind" || own !== undefined}
         disabled={disabled}
-        onPick={(picked) =>
-          picked === null
-            ? set(null)
-            : props.styling === "tailwind"
-              ? commit(picked.value, { [property]: picked.name })
-              : set(writtenValue(picked))
-        }
+        onPick={pick}
       />
     </div>
   );
@@ -822,22 +826,28 @@ function SelectionControls(props: {
         {props.notice ? <p className="text-destructive-foreground">{props.notice}</p> : null}
       </div>
       <Section title={gt({ context: "interaction state of an element" })`State`}>
-        <ToggleGroup
-          aria-label={gt({ context: "interaction state of an element" })`State`}
-          variant="segmented"
-          className="w-full"
-          value={[state ?? "rest"]}
+        <Select
+          value={state ?? "rest"}
           onValueChange={(value) => {
-            const next = STATES.find((candidate) => candidate === value[0]);
+            const next = STATES.find((candidate) => candidate === value);
             if (next) props.onState(next === "rest" ? null : next);
           }}
         >
-          {STATES.map((entry) => (
-            <Toggle key={entry} value={entry} className="flex-1">
-              {stateLabels[entry]}
-            </Toggle>
-          ))}
-        </ToggleGroup>
+          <SelectTrigger
+            size="compact"
+            className="min-w-0"
+            aria-label={gt({ context: "interaction state of an element" })`State`}
+          >
+            <SelectValue>{stateLabels[state ?? "rest"]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup alignItemWithTrigger={false}>
+            {STATES.map((entry) => (
+              <SelectItem key={entry} value={entry}>
+                {stateLabels[entry]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
         {state !== null && styling === "inline" ? (
           <p className="text-muted-foreground">
             <T>Inline style can't style a state. Ask the agent.</T>
@@ -953,7 +963,7 @@ function SelectionControls(props: {
               }
             }}
           >
-            <SelectTrigger size="compact" aria-label={gt`Font weight`}>
+            <SelectTrigger size="compact" className="min-w-0" aria-label={gt`Font weight`}>
               <SelectValue>
                 {weightOptions.find((entry) => entry.value === selection.values["font-weight"])
                   ?.label ?? selection.values["font-weight"]}
@@ -1021,7 +1031,7 @@ function KeywordField(
         if (next) props.commit({ [props.property]: next });
       }}
     >
-      <SelectTrigger size="compact" aria-label={props.label}>
+      <SelectTrigger size="compact" className="min-w-0" aria-label={props.label}>
         <SelectValue>{shown}</SelectValue>
       </SelectTrigger>
       <SelectPopup alignItemWithTrigger={false}>
