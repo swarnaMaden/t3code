@@ -1,17 +1,23 @@
 import type {
+  DesignForcedState,
   DesignInspectCommand,
   DesignSelection,
   DesignStyleChanges,
   DesignStyleProperty,
+  DesignStyling,
   DesignToken,
   EnvironmentId,
   PreviewAnnotationPayload,
 } from "@t3tools/contracts";
 import { T, Var, useGT } from "gt-react";
 import {
+  ArrowDownIcon,
+  ArrowRightIcon,
   ArrowUpLeftIcon,
   BotIcon,
   ChevronDownIcon,
+  CopyIcon,
+  MinusIcon,
   PanelBottomIcon,
   PanelLeftIcon,
   PanelRightIcon,
@@ -32,22 +38,81 @@ import { ColorHueSlider, ColorSaturationValuePlane } from "../ui/color-picker";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Textarea } from "../ui/textarea";
-import { parsePx, tokenLabel, tokenOf, tokensFor, writtenValue } from "./designInspect";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  parsePx,
+  tokenForValue,
+  tokenLabel,
+  tokenOf,
+  tokensFor,
+  writtenValue,
+} from "./designInspect";
 import { locateDesignUrl } from "./designStudioUrl";
+
+type PickedTokens = Partial<Record<DesignStyleProperty, string>>;
 
 /** What a field changes: preview while dragging, commit (save) on release. */
 interface FieldActions {
   readonly preview: (style: DesignStyleChanges) => void;
-  readonly commit: (style: DesignStyleChanges) => void;
+  /** `tokens` names the theme token picked for a value, so two with one value aren't confused. */
+  readonly commit: (style: DesignStyleChanges, tokens?: PickedTokens) => void;
 }
 
 interface FieldProps extends FieldActions {
   readonly property: DesignStyleProperty;
   readonly selection: DesignSelection;
   readonly tokens: ReadonlyArray<DesignToken>;
+  readonly styling: DesignStyling;
   readonly disabled: boolean;
+}
+
+/** Fields whose value at rest is a token too (0, inherited type), so a miss means off-system. */
+const MARKS_OFF_SYSTEM: ReadonlySet<DesignStyleProperty> = new Set([
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
+  "gap",
+  "border-radius",
+  "border-width",
+  "font-size",
+  "font-weight",
+  "color",
+  "background-color",
+  "border-color",
+  "opacity",
+]);
+
+/**
+ * The token a field shows: in Tailwind mode the theme token its value is, else the token its
+ * own inline value was written with. `offSystem` when Tailwind has no token for it.
+ */
+function shownToken(props: FieldProps) {
+  const { property, selection, tokens } = props;
+  if (props.styling === "tailwind") {
+    const value = selection.values[property];
+    const token = tokenForValue(property, value, tokens);
+    // Keywords such as `normal` and `auto` are CSS defaults, not design values.
+    const neutral = /^#[\da-f]{6}00$/i.test(value) || /^[a-z-]+$/.test(value);
+    const offSystem =
+      token === null && !neutral && tokens.length > 0 && MARKS_OFF_SYSTEM.has(property);
+    return { token, offSystem };
+  }
+  return { token: tokenOf(selection.own[property] ?? undefined, tokens), offSystem: false };
+}
+
+/** A dot beside a value that is not from the design system. */
+function OffSystemMark() {
+  const gt = useGT();
+  return (
+    <SharedTooltipTrigger
+      label={gt`Off-system: not a design token. Pick a token to fix it.`}
+      render={<span className="size-1.5 shrink-0 rounded-full bg-warning" />}
+    />
+  );
 }
 
 const VALID_VALUE = /^[#\w\s.,%()+\-/]+$/;
@@ -63,38 +128,75 @@ function typedValue(text: string): string | null {
  * A length: drag the label to scrub (Shift for steps of 10), type a value, arrow keys to step,
  * or pick a token. Shows the token's name when the element's own value is one.
  */
-function LengthField(props: FieldProps & { readonly label: string; readonly icon: ReactNode }) {
+/** How a number field reads and writes its value: pixels, or opacity as a percentage. */
+interface NumberFormat {
+  readonly read: (value: string) => number | null;
+  readonly write: (n: number) => string;
+  readonly max?: number;
+}
+const PIXELS: NumberFormat = { read: parsePx, write: (n) => `${n}px` };
+const PERCENT: NumberFormat = {
+  read: (value) => (Number.isFinite(Number(value)) ? Math.round(Number(value) * 100) : null),
+  write: (n) => `${n / 100}`,
+  max: 100,
+};
+
+function LengthField(
+  props: FieldProps & {
+    readonly label: string;
+    readonly icon: ReactNode;
+    readonly format?: NumberFormat;
+    /** Values saved with every commit of this field, e.g. a solid style with a border width. */
+    readonly with?: DesignStyleChanges;
+  },
+) {
   const gt = useGT();
+  const format = props.format ?? PIXELS;
   const disabled = props.disabled || (props.selection.locked ?? []).includes(props.property);
-  const { property, selection, preview, commit } = props;
+  const { property, selection, preview } = props;
   const own = selection.own[property] ?? undefined;
-  const token = tokenOf(own, props.tokens);
+  const { token, offSystem } = shownToken(props);
   const shown = token
     ? tokenLabel(token)
-    : (parsePx(selection.values[property]) ?? selection.values[property]);
+    : (format.read(selection.values[property]) ?? selection.values[property]);
   const [draft, setDraft] = useState<string | null>(null);
   const scrub = useRef<{ x: number; from: number; last: number } | null>(null);
   const stepped = useRef<number | null>(null);
   const stepTimer = useRef(0);
-  const current = parsePx(selection.values[property]) ?? 0;
+  const current = format.read(selection.values[property]) ?? 0;
   const offered = tokensFor(property, props.tokens);
+  const clamp = (n: number) => Math.min(format.max ?? Number.POSITIVE_INFINITY, Math.max(0, n));
 
-  const set = (value: string | null) => commit({ [property]: value });
+  const commit = (value: string | null, tokens?: PickedTokens) =>
+    props.commit({ ...(value === null ? {} : props.with), [property]: value }, tokens);
+  const set = (value: string | null) => commit(value);
+  const pick = (picked: DesignToken | null) =>
+    picked === null
+      ? set(null)
+      : props.styling === "tailwind"
+        ? commit(picked.value, { [property]: picked.name })
+        : set(writtenValue(picked));
   const submitDraft = () => {
     if (draft === null) return;
     setDraft(null);
-    const value = typedValue(draft);
+    const trimmed = draft.trim();
+    // The field shows token names, so typing one picks it: "6" is spacing 6, "6px" is 6px.
+    const named = offered.find((candidate) => tokenLabel(candidate) === trimmed);
+    if (named) return pick(named);
+    const value = /^-?[\d.]+$/.test(trimmed)
+      ? format.write(clamp(Number(trimmed)))
+      : typedValue(trimmed);
     if (value !== null && value !== own) set(value);
   };
   // Arrow keys show each step at once and save once the keys rest.
   const step = (by: number) => {
-    const next = Math.max(0, (stepped.current ?? current) + by);
+    const next = clamp((stepped.current ?? current) + by);
     stepped.current = next;
-    preview({ [property]: `${next}px` });
+    preview({ [property]: format.write(next) });
     window.clearTimeout(stepTimer.current);
     stepTimer.current = window.setTimeout(() => {
       stepped.current = null;
-      set(`${next}px`);
+      set(format.write(next));
     }, 400);
   };
 
@@ -115,15 +217,15 @@ function LengthField(props: FieldProps & { readonly label: string; readonly icon
               const drag = scrub.current;
               if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
               const delta = Math.round(event.clientX - drag.x) * (event.shiftKey ? 10 : 1);
-              const next = Math.max(0, drag.from + delta);
+              const next = clamp(drag.from + delta);
               if (next === drag.last) return;
               drag.last = next;
-              preview({ [property]: `${next}px` });
+              preview({ [property]: format.write(next) });
             }}
             onPointerUp={() => {
               const drag = scrub.current;
               scrub.current = null;
-              if (drag && drag.last !== drag.from) set(`${drag.last}px`);
+              if (drag && drag.last !== drag.from) set(format.write(drag.last));
             }}
           />
         }
@@ -151,13 +253,14 @@ function LengthField(props: FieldProps & { readonly label: string; readonly icon
           }
         }}
       />
+      {offSystem ? <OffSystemMark /> : null}
       <TokenMenu
         label={props.label}
         tokens={offered}
         current={token}
-        own={own}
+        clearable={props.styling === "tailwind" || own !== undefined}
         disabled={disabled}
-        onPick={set}
+        onPick={pick}
       />
     </div>
   );
@@ -168,12 +271,12 @@ function TokenMenu(props: {
   readonly label: string;
   readonly tokens: ReadonlyArray<DesignToken>;
   readonly current: DesignToken | null;
-  readonly own: string | undefined;
+  readonly clearable: boolean;
   readonly disabled: boolean;
-  readonly onPick: (value: string | null) => void;
+  readonly onPick: (token: DesignToken | null) => void;
 }) {
   const gt = useGT();
-  if (props.tokens.length === 0 && props.own === undefined) return null;
+  if (props.tokens.length === 0 && !props.clearable) return null;
   return (
     <Menu>
       <MenuTrigger
@@ -191,12 +294,12 @@ function TokenMenu(props: {
       />
       <MenuPopup align="end" className="max-h-72">
         {props.tokens.map((token) => (
-          <MenuItem key={token.name} onClick={() => props.onPick(writtenValue(token))}>
+          <MenuItem key={token.name} onClick={() => props.onPick(token)}>
             <span className="flex-1 truncate">{tokenLabel(token)}</span>
             <span className="font-mono text-muted-foreground">{token.value}</span>
           </MenuItem>
         ))}
-        {props.own !== undefined ? (
+        {props.clearable ? (
           <>
             {props.tokens.length > 0 ? <MenuSeparator /> : null}
             <MenuItem onClick={() => props.onPick(null)}>
@@ -215,7 +318,8 @@ function ColorField(props: FieldProps & { readonly label: string }) {
   const disabled = props.disabled || (props.selection.locked ?? []).includes(props.property);
   const { property, selection, preview, commit } = props;
   const own = selection.own[property] ?? undefined;
-  const token = tokenOf(own, props.tokens);
+  const { token, offSystem } = shownToken(props);
+  const tailwind = props.styling === "tailwind";
   const value = selection.values[property];
   const offered = tokensFor(property, props.tokens);
   const opaque = value.slice(0, 7);
@@ -256,9 +360,10 @@ function ColorField(props: FieldProps & { readonly label: string }) {
               className="size-3.5 shrink-0 rounded-sm border border-border"
               style={{ background: transparent ? undefined : value }}
             />
-            <span className="truncate font-mono">
+            <span className="min-w-0 flex-1 truncate text-start font-mono">
               {token ? tokenLabel(token) : transparent ? gt`None` : value}
             </span>
+            {offSystem ? <OffSystemMark /> : null}
           </Button>
         }
       />
@@ -311,14 +416,18 @@ function ColorField(props: FieldProps & { readonly label: string }) {
                         className="size-5 rounded-sm border border-border data-[current]:ring-2 data-[current]:ring-ring"
                         data-current={entry === token ? "" : undefined}
                         style={{ background: entry.value }}
-                        onClick={() => commit({ [property]: writtenValue(entry) })}
+                        onClick={() =>
+                          tailwind
+                            ? commit({ [property]: entry.value }, { [property]: entry.name })
+                            : commit({ [property]: writtenValue(entry) })
+                        }
                       />
                     }
                   />
                 ))}
               </div>
             ) : null}
-            {own !== undefined ? (
+            {own !== undefined || tailwind ? (
               <Button
                 type="button"
                 size="xs"
@@ -413,9 +522,31 @@ function createPreviewThrottle() {
 }
 
 /**
- * The design panel beside a screen in edit mode: the selected element's size, spacing, radius,
- * type and colors as direct controls with the project's tokens, and a request to the agent for
- * anything structural. Changes go to the screen through the edit session; the screen saves them.
+ * What the agent gets for "make variants": the element, and how variants are written. Agent
+ * text, so it stays English.
+ */
+function variantsPrompt(screenFile: string, selection: DesignSelection) {
+  const variant = screenFile.replace(/\.(tsx|jsx)$/, "--<name>.$1");
+  return [
+    `Make 3 variants of this ${selection.component ? `<${selection.component}>` : `<${selection.tag}>`} as screen variants.`,
+    `Write each as ${variant} next to ${screenFile}, copied from it, with a short kebab-case name saying what it tries.`,
+    "Change only this element in each, using the design system's components and tokens, and leave the default screen as it is.",
+  ].join(" ");
+}
+
+const STATES: ReadonlyArray<DesignForcedState | "rest"> = [
+  "rest",
+  "hover",
+  "focus",
+  "active",
+  "disabled",
+];
+
+/**
+ * The design panel beside a screen in edit mode: the selected element's size, layout, spacing,
+ * radius, type, colors, border and opacity as direct controls with the project's tokens, its
+ * interaction states, and a request to the agent for anything structural. Changes go to the
+ * screen through the edit session; the screen saves them as Tailwind classes or inline style.
  */
 export function DesignStudioInspector(props: {
   readonly environmentId: EnvironmentId;
@@ -432,8 +563,9 @@ export function DesignStudioInspector(props: {
   const runCommand = useAtomCommand(designStudioEnvironment.inspectCommand);
   const [prompt, setPrompt] = useState("");
   const [previews] = useState(createPreviewThrottle);
-  if (!session || !props.workspaceRoot) return null;
+  if (!session || !props.workspaceRoot || location?.view !== "screen") return null;
   const cwd = props.workspaceRoot;
+  const screenFile = location.screen.file;
 
   const send = (command: DesignInspectCommand) =>
     void runCommand({ environmentId: props.environmentId, input: { cwd, session, command } });
@@ -444,16 +576,26 @@ export function DesignStudioInspector(props: {
       previews.push(selection.id, style, (next) =>
         send({ type: "style", selection: next.selection, style: next.style, commit: false }),
       ),
-    commit: (style) => {
+    commit: (style, tokens) => {
       previews.cancel();
-      send({ type: "style", selection: selection.id, style, commit: true });
+      send({
+        type: "style",
+        selection: selection.id,
+        style,
+        commit: true,
+        ...(tokens ? { tokens } : {}),
+      });
     },
   };
 
-  const ask = () => {
-    const text = prompt.trim();
+  const ask = (text: string) => {
     if (!text || !selection || !props.onAsk) return;
     props.onAsk(askAnnotation(props.url, selection, text));
+  };
+  const askPrompt = () => {
+    const text = prompt.trim();
+    if (!text) return;
+    ask(text);
     setPrompt("");
   };
 
@@ -481,9 +623,12 @@ export function DesignStudioInspector(props: {
           key={selection.id}
           selection={selection}
           tokens={inspect?.tokens ?? []}
+          styling={inspect?.styling ?? "inline"}
           notice={inspect?.notice ?? null}
           actions={actions}
           onSelectParent={() => send({ type: "select", selection: selection.id, target: "parent" })}
+          onState={(state) => send({ type: "state", selection: selection.id, state })}
+          onScope={(scope) => send({ type: "scope", selection: selection.id, scope })}
         />
       ) : (
         <div className="grid gap-2 p-3 text-muted-foreground">
@@ -492,8 +637,8 @@ export function DesignStudioInspector(props: {
           </p>
           <p>
             <T>
-              Change its size, spacing, corners, type and colors here. Double-click text to edit it,
-              Esc selects the parent, and ⌘Z undoes.
+              Change its size, layout, spacing, corners, type, colors and border here. Double-click
+              text to edit it, Esc selects the parent, and ⌘Z undoes.
             </T>
           </p>
         </div>
@@ -510,14 +655,26 @@ export function DesignStudioInspector(props: {
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                ask();
+                askPrompt();
               }
             }}
           />
-          <Button type="button" size="xs" disabled={!prompt.trim()} onClick={ask}>
-            <BotIcon />
-            <T>Ask the agent</T>
-          </Button>
+          <div className="grid grid-cols-2 gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => ask(variantsPrompt(screenFile, selection))}
+              title={gt`The agent writes 3 variants of the screen that change this element; compare them in the bar`}
+            >
+              <CopyIcon />
+              <T>Make variants</T>
+            </Button>
+            <Button type="button" size="xs" disabled={!prompt.trim()} onClick={askPrompt}>
+              <BotIcon />
+              <T>Ask the agent</T>
+            </Button>
+          </div>
         </div>
       ) : null}
     </aside>
@@ -527,17 +684,62 @@ export function DesignStudioInspector(props: {
 function SelectionControls(props: {
   readonly selection: DesignSelection;
   readonly tokens: ReadonlyArray<DesignToken>;
+  readonly styling: DesignStyling;
   readonly notice: string | null;
   readonly actions: FieldActions;
   readonly onSelectParent: () => void;
+  readonly onState: (state: DesignForcedState | null) => void;
+  readonly onScope: (scope: "instance" | "component") => void;
 }) {
   const gt = useGT();
-  const { selection, tokens, actions } = props;
-  const disabled = selection.target === null;
-  const field = { selection, tokens, disabled, ...actions };
-  const file = selection.source?.file.split("/").pop() ?? null;
-  const line = selection.source?.line;
-  const layout = /flex|grid/.test(selection.display);
+  const { selection, tokens, actions, styling } = props;
+  const state = selection.state ?? null;
+  // Inline style has no hover: a state is shown but not edited.
+  const disabled = selection.target === null || (state !== null && styling === "inline");
+  const field = { selection, tokens, styling, disabled, ...actions };
+  const scope = selection.scope ?? "component";
+  const saveTo = scope === "instance" && selection.instance ? selection.instance : selection.source;
+  const file = saveTo?.file.split("/").pop() ?? null;
+  const line = saveTo?.line;
+  const display = selection.values.display;
+  const flex = /flex/.test(display);
+  const layout = flex || /grid/.test(display);
+  const direction = !flex
+    ? "none"
+    : selection.values["flex-direction"].startsWith("column")
+      ? "column"
+      : "row";
+  const borderWidth = parsePx(selection.values["border-width"]) ?? 0;
+  const stateLabels: Record<DesignForcedState | "rest", string> = {
+    rest: gt({ context: "element at rest, not hovered or focused" })`Default`,
+    hover: gt({ context: "interaction state" })`Hover`,
+    focus: gt({ context: "interaction state" })`Focus`,
+    active: gt({ context: "interaction state, while pressed" })`Active`,
+    disabled: gt({ context: "interaction state" })`Disabled`,
+  };
+  const alignLabels: Record<string, string> = {
+    "flex-start": gt({ context: "align items" })`Start`,
+    center: gt({ context: "align items" })`Center`,
+    "flex-end": gt({ context: "align items" })`End`,
+    stretch: gt({ context: "align items" })`Stretch`,
+    baseline: gt({ context: "align items" })`Baseline`,
+  };
+  const justifyLabels: Record<string, string> = {
+    "flex-start": gt({ context: "justify content" })`Start`,
+    center: gt({ context: "justify content" })`Center`,
+    "flex-end": gt({ context: "justify content" })`End`,
+    "space-between": gt({ context: "justify content" })`Space between`,
+    "space-around": gt({ context: "justify content" })`Space around`,
+  };
+  const weights = tokensFor("font-weight", tokens);
+  const weightOptions =
+    styling === "tailwind" && weights.length > 0
+      ? weights.map((token) => ({ value: token.value, label: token.name, token: token.name }))
+      : ["300", "400", "500", "600", "700", "800"].map((value) => ({
+          value,
+          label: value,
+          token: undefined,
+        }));
 
   return (
     <>
@@ -564,13 +766,32 @@ function SelectionControls(props: {
             <ArrowUpLeftIcon />
           </SharedTooltipTrigger>
         </div>
+        {selection.instance && selection.scope ? (
+          <ToggleGroup
+            aria-label={gt`Where changes go`}
+            variant="segmented"
+            className="w-full"
+            value={[scope]}
+            onValueChange={(value) => {
+              const next = value[0];
+              if (next === "instance" || next === "component") props.onScope(next);
+            }}
+          >
+            <Toggle value="instance" className="flex-1">
+              {gt`This one`}
+            </Toggle>
+            <Toggle value="component" className="flex-1">
+              {gt`Every ${{ component: selection.instance.component }}`}
+            </Toggle>
+          </ToggleGroup>
+        ) : null}
         {file ? (
           <SharedTooltipTrigger
-            label={selection.source?.file ?? file}
+            label={saveTo?.file ?? file}
             variant="path"
             render={<span className="truncate text-muted-foreground" />}
           >
-            {disabled ? (
+            {selection.target === null ? (
               <T>
                 Written in <Var>{file}</Var>
               </T>
@@ -581,16 +802,21 @@ function SelectionControls(props: {
             )}
           </SharedTooltipTrigger>
         ) : null}
+        <p className="text-muted-foreground">
+          {styling === "tailwind"
+            ? gt`Writes Tailwind classes from the theme.`
+            : gt`Writes inline style: this app has no class system the studio knows.`}
+        </p>
         {selection.reason ? (
           <p className="rounded-md bg-muted px-2 py-1.5 text-muted-foreground">
             {selection.reason === "no-source"
-              ? gt`This page doesn't say where the element is written (only React 18 dev builds do). Ask the agent to change it.`
+              ? gt`This page doesn't say where the element is written. Set up Design Studio again to add its source plugin, or ask the agent to change it.`
               : selection.component
                 ? gt`${{ component: selection.component }} draws this element and sets its style inside. Ask the agent, or press Esc to select its container.`
                 : gt`A component draws this element and sets its style inside. Ask the agent, or press Esc to select its container.`}
           </p>
         ) : null}
-        {!disabled && (selection.locked ?? []).length > 0 ? (
+        {selection.target !== null && (selection.locked ?? []).length > 0 ? (
           <p className="rounded-md bg-muted px-2 py-1.5 text-muted-foreground">
             <T>
               The page's CSS forces the locked values with !important. Ask the agent to change them.
@@ -599,11 +825,98 @@ function SelectionControls(props: {
         ) : null}
         {props.notice ? <p className="text-destructive-foreground">{props.notice}</p> : null}
       </div>
+      <Section title={gt({ context: "interaction state of an element" })`State`}>
+        <Select
+          value={state ?? "rest"}
+          onValueChange={(value) => {
+            const next = STATES.find((candidate) => candidate === value);
+            if (next) props.onState(next === "rest" ? null : next);
+          }}
+        >
+          <SelectTrigger
+            size="compact"
+            className="min-w-0"
+            aria-label={gt({ context: "interaction state of an element" })`State`}
+          >
+            <SelectValue>{stateLabels[state ?? "rest"]}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup alignItemWithTrigger={false}>
+            {STATES.map((entry) => (
+              <SelectItem key={entry} value={entry}>
+                {stateLabels[entry]}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+        {state !== null && styling === "inline" ? (
+          <p className="text-muted-foreground">
+            <T>Inline style can't style a state. Ask the agent.</T>
+          </p>
+        ) : null}
+      </Section>
       <Section title={gt`Size`}>
         <div className="grid grid-cols-2 gap-1.5">
           <LengthField {...field} property="width" label={gt`Width`} icon="W" />
           <LengthField {...field} property="height" label={gt`Height`} icon="H" />
         </div>
+      </Section>
+      <Section title={gt({ context: "noun, how children are arranged" })`Layout`}>
+        <ToggleGroup
+          aria-label={gt`Direction`}
+          variant="segmented"
+          className="w-full"
+          disabled={disabled}
+          value={[direction]}
+          onValueChange={(value) => {
+            const next = value[0];
+            if (next === "none") actions.commit({ display: "block", "flex-direction": null });
+            else if (next === "row" || next === "column") {
+              actions.commit({ display: "flex", "flex-direction": next });
+            }
+          }}
+        >
+          <Toggle value="none" className="flex-1" aria-label={gt`No stack`} title={gt`No stack`}>
+            <MinusIcon className="size-3.5" />
+          </Toggle>
+          <Toggle
+            value="row"
+            className="flex-1"
+            aria-label={gt`Stack in a row`}
+            title={gt`Stack in a row`}
+          >
+            <ArrowRightIcon className="size-3.5" />
+          </Toggle>
+          <Toggle
+            value="column"
+            className="flex-1"
+            aria-label={gt`Stack in a column`}
+            title={gt`Stack in a column`}
+          >
+            <ArrowDownIcon className="size-3.5" />
+          </Toggle>
+        </ToggleGroup>
+        {layout ? (
+          <div className="grid grid-cols-2 gap-1.5">
+            <KeywordField
+              {...field}
+              property="align-items"
+              label={gt`Align`}
+              options={alignLabels}
+            />
+            <KeywordField
+              {...field}
+              property="justify-content"
+              label={gt`Justify`}
+              options={justifyLabels}
+            />
+            <LengthField
+              {...field}
+              property="gap"
+              label={gt({ context: "noun, space between children" })`Gap`}
+              icon="↔"
+            />
+          </div>
+        ) : null}
       </Section>
       <Section title={gt`Padding`}>
         <div className="grid grid-cols-2 gap-1.5">
@@ -633,32 +946,101 @@ function SelectionControls(props: {
           />
         </div>
       </Section>
-      <Section title={layout ? gt`Gap and corners` : gt`Corners`}>
-        <div className="grid grid-cols-2 gap-1.5">
-          {layout ? (
-            <LengthField
-              {...field}
-              property="gap"
-              label={gt({ context: "noun, space between children" })`Gap`}
-              icon="↔"
-            />
-          ) : null}
-          <LengthField {...field} property="border-radius" label={gt`Corner radius`} icon="◜" />
-        </div>
-      </Section>
       <Section title={gt`Text`}>
         <div className="grid grid-cols-2 gap-1.5">
           <LengthField {...field} property="font-size" label={gt`Font size`} icon="Aa" />
           <ColorField {...field} property="color" label={gt`Text color`} />
+          <Select
+            value={selection.values["font-weight"]}
+            disabled={disabled}
+            onValueChange={(value) => {
+              const option = weightOptions.find((entry) => entry.value === value);
+              if (option) {
+                actions.commit(
+                  { "font-weight": option.value },
+                  option.token ? { "font-weight": option.token } : undefined,
+                );
+              }
+            }}
+          >
+            <SelectTrigger size="compact" className="min-w-0" aria-label={gt`Font weight`}>
+              <SelectValue>
+                {weightOptions.find((entry) => entry.value === selection.values["font-weight"])
+                  ?.label ?? selection.values["font-weight"]}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup alignItemWithTrigger={false}>
+              {weightOptions.map((entry) => (
+                <SelectItem key={entry.value} value={entry.value}>
+                  {entry.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+          <LengthField {...field} property="line-height" label={gt`Line height`} icon="↕" />
         </div>
       </Section>
       <Section title={gt({ context: "noun, background color" })`Fill`}>
-        <ColorField
-          {...field}
-          property="background-color"
-          label={gt({ context: "noun, background color" })`Fill`}
-        />
+        <div className="grid grid-cols-2 gap-1.5">
+          <ColorField
+            {...field}
+            property="background-color"
+            label={gt({ context: "noun, background color" })`Fill`}
+          />
+          <LengthField
+            {...field}
+            property="opacity"
+            label={gt`Opacity`}
+            icon="%"
+            format={PERCENT}
+          />
+        </div>
+      </Section>
+      <Section title={gt`Corners and border`}>
+        <div className="grid grid-cols-2 gap-1.5">
+          <LengthField {...field} property="border-radius" label={gt`Corner radius`} icon="◜" />
+          <LengthField
+            {...field}
+            property="border-width"
+            label={gt`Border width`}
+            icon="▢"
+            {...(selection.values["border-style"] === "none"
+              ? { with: { "border-style": "solid" } }
+              : {})}
+          />
+          {borderWidth > 0 ? (
+            <ColorField {...field} property="border-color" label={gt`Border color`} />
+          ) : null}
+        </div>
       </Section>
     </>
+  );
+}
+
+/** A choice among CSS keywords (align, justify), shown by name. */
+function KeywordField(
+  props: FieldProps & { readonly label: string; readonly options: Record<string, string> },
+) {
+  const value = props.selection.values[props.property];
+  const shown = props.options[value === "normal" ? "stretch" : value] ?? value;
+  return (
+    <Select
+      value={value}
+      disabled={props.disabled}
+      onValueChange={(next) => {
+        if (next) props.commit({ [props.property]: next });
+      }}
+    >
+      <SelectTrigger size="compact" className="min-w-0" aria-label={props.label}>
+        <SelectValue>{shown}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup alignItemWithTrigger={false}>
+        {Object.entries(props.options).map(([option, label]) => (
+          <SelectItem key={option} value={option}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
   );
 }

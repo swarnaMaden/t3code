@@ -2,14 +2,25 @@ import * as Schema from "effect/Schema";
 
 /**
  * Text edits in Design Studio's edit mode: the designer clicks text on a screen and types. The
- * text is looked up in the screen's JSX source and replaced only where it is written whole.
+ * text is changed where the element is written; without a location it is looked up in the
+ * screen's JSX source and replaced only where it is written whole.
  */
+const Location = Schema.Struct({
+  file: Schema.String.check(Schema.isMaxLength(2000)),
+  line: Schema.Int,
+  column: Schema.Int,
+});
+
 export const TextEdit = Schema.Struct({
   /** URL path of the screen, e.g. `/prototype/remote-work/overview`. */
   path: Schema.String,
   /** The text as the page showed it. */
   from: Schema.String.check(Schema.isMaxLength(10_000)),
   text: Schema.String.check(Schema.isMaxLength(10_000)),
+  /** Where the element is written (`data-t3-src`); its own text is changed there first. */
+  at: Schema.optional(Schema.NullOr(Location)),
+  /** The component use it stands for, whose children may hold the text (`<Button>Save</Button>`). */
+  instance: Schema.optional(Schema.NullOr(Location)),
 });
 export type TextEdit = typeof TextEdit.Type;
 

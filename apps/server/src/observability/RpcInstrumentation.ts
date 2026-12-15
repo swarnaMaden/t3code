@@ -264,6 +264,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.designStudioInit]: "preview",
   [WS_METHODS.designStudioInspect]: "preview",
   [WS_METHODS.designStudioInspectCommand]: "preview",
+  [WS_METHODS.designStudioComponents]: "preview",
+  [WS_METHODS.designStudioVariant]: "preview",
   [WS_METHODS.previewOpen]: "preview",
   [WS_METHODS.previewResize]: "preview",
   [WS_METHODS.previewAdjust]: "preview",

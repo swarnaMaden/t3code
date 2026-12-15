@@ -22,15 +22,16 @@ export interface DesignScreenRef {
 /** One screen, as the preview shows it. Null state or role: the screen's default. */
 export interface DesignScreenLocation extends DesignScreenRef {
   readonly view: "screen";
+  /** A variant of the screen (`?variant=`), or null for its default. */
+  readonly variant: string | null;
   readonly state: string | null;
   readonly role: string | null;
   readonly theme: DesignTheme;
-  /** Edit mode: click text on the screen to change it in the file. */
   /** The edit session (`?edit=<id>`), or null outside edit mode. */
   readonly edit: string | null;
 }
 
-/** The board: every screen, or with `compare`, one screen's states. */
+/** The board: every screen, or with `compare`, one screen's variants and states. */
 export interface DesignBoardLocation {
   readonly view: "board";
   readonly compare: DesignScreenRef | null;
@@ -90,6 +91,7 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
       view: "screen",
       journey,
       screen,
+      variant: screen.variants.find((name) => name === parsed.searchParams.get("variant")) ?? null,
       state: parsed.searchParams.get("state"),
       role: parsed.searchParams.get("as"),
       theme,
@@ -150,14 +152,15 @@ const withQuery = (base: string, entries: ReadonlyArray<readonly [string, string
 export const newEditSession = () => randomUUID();
 
 /**
- * The URL for a screen; the app's StudioRoot reads `state`, `as` and `theme`, the studio's site
- * reads `edit`. The default state and role are spelled out, since StudioRoot can't tell which
+ * The URL for a screen; the app's StudioRoot reads `variant`, `state`, `as` and `theme`, the
+ * studio's site reads `edit`. The default state and role are spelled out, since StudioRoot can't tell which
  * export came first.
  */
 export function designScreenUrl(
   studio: DesignStudioState,
   target: {
     readonly screen: DesignScreen;
+    readonly variant?: string | null;
     readonly state: string | null;
     readonly role: string | null;
     readonly theme: DesignTheme;
@@ -165,6 +168,7 @@ export function designScreenUrl(
   },
 ): string {
   return withQuery(target.screen.url, [
+    ["variant", target.variant ?? null],
     ["state", target.state ?? target.screen.states[0] ?? null],
     ["as", target.role ?? studio.roles[0] ?? null],
     ["theme", target.theme === "system" ? null : target.theme],
@@ -172,7 +176,7 @@ export function designScreenUrl(
   ]);
 }
 
-/** The URL for the board, or for comparing one screen's states. */
+/** The URL for the board, or for comparing one screen's variants and states. */
 export function designBoardUrl(
   studio: DesignStudioState,
   target: {

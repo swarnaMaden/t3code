@@ -27,6 +27,7 @@ const studio: DesignStudioState = {
           file: "src/prototype/checkout/cart.tsx",
           url: `${SITE}/prototype/checkout/cart`,
           states: ["ready", "empty"],
+          variants: ["dense"],
         },
         {
           id: "pay",
@@ -34,20 +35,24 @@ const studio: DesignStudioState = {
           file: "src/prototype/checkout/pay.tsx",
           url: `${SITE}/prototype/checkout/pay`,
           states: [],
+          variants: [],
         },
       ],
     },
   ],
   roles: ["member", "admin"],
   crashes: [{ path: "/prototype/checkout/cart", source: "react", message: "boom", file: null }],
+  offSystemCount: 0,
+  offSystem: [],
 };
 
 describe("designStudioUrl", () => {
-  it("locates a screen with its state, role, theme and edit mode, and round-trips it", () => {
-    const url = `${SITE}/prototype/checkout/cart?state=empty&as=admin&theme=dark&edit=session-0123456789abcdef`;
+  it("locates a screen with its variant, state, role, theme and edit mode, and round-trips it", () => {
+    const url = `${SITE}/prototype/checkout/cart?variant=dense&state=empty&as=admin&theme=dark&edit=session-0123456789abcdef`;
     const location = locateDesignUrl(studio, url);
     expect(location).toMatchObject({
       view: "screen",
+      variant: "dense",
       state: "empty",
       role: "admin",
       theme: "dark",

@@ -47,9 +47,16 @@ export const parseMockExports = (source: string): ReadonlyArray<string> => {
   return [...new Set(names)].filter((name) => name !== "default");
 };
 
+const VARIANT_FILE = /^(.+)--([\w-]+)\.(tsx|jsx)$/;
+
+/** A variant's file beside its screen: `checkout/cart.tsx` + `dense` → `checkout/cart--dense.tsx`. */
+export const screenVariant = (screenFile: string, variant: string) =>
+  screenFile.replace(/\.(tsx|jsx)$/, `--${variant}.$1`);
+
 /**
  * Builds one journey from its folder's bare file names: every `journey.json` screen with a
- * `route` (starting with `/`), opened at `origin`. States come from the screen's mocks.
+ * `route` (starting with `/`), opened at `origin`. States come from the screen's mocks;
+ * variants are `<id>--<variant>.tsx` files beside it.
  */
 export const scanJourney = (input: {
   readonly name: string;
@@ -72,12 +79,19 @@ export const scanJourney = (input: {
     const source = input.files.find(
       (file) => file.startsWith(`${id}.`) && !/\.(json|md)$/.test(file),
     );
+    const variants = input.files
+      .flatMap((file) => {
+        const match = VARIANT_FILE.exec(file);
+        return match && match[1] === id ? [match[2]!] : [];
+      })
+      .toSorted();
     screens.push({
       id,
       title: asString(screen?.title),
       file: `${input.dir}/${source ?? "journey.json"}`,
       url: `${input.origin}${route}`,
       states: input.statesById.get(id) ?? [],
+      variants,
     });
   }
 

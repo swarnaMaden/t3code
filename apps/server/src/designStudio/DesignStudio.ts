@@ -5,15 +5,22 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import {
+  DESIGN_LINT_LIMIT,
   DESIGN_STUDIO_FOLDER,
+  type DesignComponent,
   type DesignInspectCommandInput,
   type DesignInspectEvent,
   type DesignInspectInput,
   type DesignJourney,
+  type DesignLintIssue,
   DesignStudioError,
   type DesignStudioInput,
   type DesignStudioState,
+  type DesignSystem,
+  type DesignSystemToken,
+  type DesignVariantInput,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -34,10 +41,17 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import {
+  declaredPackageComponents,
+  lintSource,
+  packageTypesEntry,
+  scanComponentFile,
+} from "./designComponents.ts";
 import { DESIGN_CONFIG_FILE, type DesignConfig, parseDesignConfig } from "./designConfig.ts";
-import { designSite } from "./designSite.ts";
+import { type AppStyling, designSite } from "./designSite.ts";
 import * as ReactApp from "./reactApp.ts";
-import { parseMockExports, scanJourney } from "./scanJourney.ts";
+import { parseMockExports, scanJourney, screenVariant } from "./scanJourney.ts";
+import { tailwind3Tokens, tailwind4Tokens, tailwindMajor } from "./tailwindTheme.ts";
 import * as Templates from "./templates.ts";
 
 type DesignSite = Effect.Success<ReturnType<typeof designSite>>;
@@ -72,6 +86,15 @@ export class DesignStudio extends Context.Service<
     readonly inspectCommand: (
       input: DesignInspectCommandInput,
     ) => Effect.Effect<void, DesignStudioError>;
+    /** The project's components and design tokens, rescanned only where files changed. */
+    readonly components: (
+      input: DesignStudioInput,
+    ) => Effect.Effect<DesignSystem, DesignStudioError>;
+    /**
+     * Makes a screen variant its default (the old default stays as the `previous` variant), or
+     * deletes it.
+     */
+    readonly variant: (input: DesignVariantInput) => Effect.Effect<void, DesignStudioError>;
   }
 >()("t3/designStudio/DesignStudio") {}
 
@@ -122,6 +145,40 @@ const freePort = Effect.callback<number>((resume) => {
 });
 
 const posixJoin = (...parts: ReadonlyArray<string>) => NodePath.posix.join(...parts);
+
+/** How long a scan of the app's styling or components is reused before files are checked again. */
+const SCAN_TTL_MS = 5_000;
+const MAX_COMPONENT_FILES = 400;
+const COMPONENT_FILE = /\.(tsx|jsx)$/;
+/** The alias a tsconfig `paths` entry maps to the app's source: `"$/*": ["src/*"]` gives `$`. */
+const SRC_ALIAS = /"([^"*]+)\/\*"\s*:\s*\[\s*"(?:\.\/)?src\/\*"/;
+/** An npm package name, scoped or not. */
+const PACKAGE_NAME = /^(@[\w.-]+\/)?[\w.-]+$/;
+const NOT_COMPONENT_FILE = /\.(test|spec|stories)\.[jt]sx$/;
+const SCREEN_FILE = /\.(tsx|jsx)$/;
+
+/** CSS custom properties on `:root` with a length or color, for an app without Tailwind. */
+const rootVariables = (css: string): Array<DesignSystemToken> => {
+  const tokens: Array<DesignSystemToken> = [];
+  for (const block of css.matchAll(/(?:^|[\s,}]):root\s*\{([^}]*)\}/g)) {
+    for (const match of block[1]!.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) {
+      const [, name, raw] = match;
+      const value = raw!.trim();
+      const isColor = /^(#|rgb|hsl|oklch|oklab|lab|lch|color\()/.test(value);
+      if (!isColor && !/^-?[\d.]+(px|rem|em)$/.test(value)) continue;
+      const lower = name!.toLowerCase();
+      const scale = isColor
+        ? "color"
+        : /radius|rounded/.test(lower)
+          ? "radius"
+          : /font|text/.test(lower)
+            ? "text"
+            : "spacing";
+      tokens.push({ name: name!, scale, value });
+    }
+  }
+  return tokens;
+};
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -175,8 +232,18 @@ const make = Effect.gen(function* () {
     cwd: string,
     config: DesignConfig,
     siteOrigin: string,
+    lint: Array<DesignLintIssue> = [],
   ) {
     const journeys: Array<DesignJourney> = [];
+    // Routes in journey.json leave out the app's Vite base; its URLs carry it.
+    let base = "/";
+    for (const file of ReactApp.viteConfigFiles) {
+      const source = yield* readText(cwd, posixJoin(appOf(config), file));
+      if (source === null) continue;
+      base = ReactApp.viteBase(source);
+      break;
+    }
+    const origin = siteOrigin + base.slice(0, -1);
     for (const root of config.roots) {
       const names = (yield* listDirectory(cwd, root)) ?? [];
       for (const name of names.toSorted()) {
@@ -196,13 +263,84 @@ const make = Effect.gen(function* () {
           files,
           journeyJson,
           statesById,
-          origin: siteOrigin,
+          origin,
         });
         if (journey.screens.length > 0) journeys.push(journey);
+        for (const file of files.toSorted()) {
+          if (!SCREEN_FILE.test(file)) continue;
+          const path = posixJoin(root, name, file);
+          const text = yield* readText(cwd, path);
+          if (text !== null) lint.push(...lintSource(path, text));
+        }
       }
     }
     return journeys;
   });
+
+  /** The app folder design.json names, or the project folder. */
+  const appOf = (config: DesignConfig) => config.app ?? ".";
+
+  /** The first installed copy of a package's file, from the app's node_modules or the project's. */
+  const readInstalled = Effect.fn("DesignStudio.readInstalled")(function* (
+    cwd: string,
+    app: string,
+    file: string,
+  ) {
+    return (
+      (yield* readText(cwd, posixJoin(app, "node_modules", file))) ??
+      (yield* readText(cwd, posixJoin("node_modules", file)))
+    );
+  });
+
+  const stylingCache = new Map<string, { readonly at: number; readonly value: AppStyling }>();
+
+  /**
+   * How the inspector writes styles in the app (Tailwind when it has Tailwind, unless design.json
+   * says otherwise) and the design-system values it offers. Reused for a few seconds.
+   */
+  const readStyling = Effect.fn("DesignStudio.readStyling")(function* (
+    cwd: string,
+    config: DesignConfig,
+  ) {
+    const now = yield* Clock.currentTimeMillis;
+    const cached = stylingCache.get(cwd);
+    if (cached && now - cached.at < SCAN_TTL_MS) return cached.value;
+    const app = appOf(config);
+    const installed = yield* readInstalled(cwd, app, "tailwindcss/package.json");
+    const installedVersion = (() => {
+      try {
+        return installed === null ? null : String(JSON.parse(installed).version ?? "") || null;
+      } catch {
+        return null;
+      }
+    })();
+    const packageJson =
+      ((yield* readText(cwd, posixJoin(app, "package.json"))) ?? "") +
+      ((yield* readText(cwd, "package.json")) ?? "");
+    const spec = /"tailwindcss"\s*:\s*"([^"]+)"/.exec(packageJson)?.[1] ?? null;
+    const major = tailwindMajor(installedVersion, spec);
+    const css = yield* readAppCss(cwd, app);
+    let tokens: ReadonlyArray<DesignSystemToken>;
+    if (major !== null && major >= 4) {
+      tokens = tailwind4Tokens(
+        css,
+        (yield* readInstalled(cwd, app, "tailwindcss/theme.css")) ?? "",
+      );
+    } else if (major !== null) {
+      let configText = "";
+      for (const ext of ["ts", "js", "cjs", "mjs"]) {
+        configText ||= (yield* readText(cwd, posixJoin(app, `tailwind.config.${ext}`))) ?? "";
+      }
+      tokens = tailwind3Tokens(configText);
+    } else tokens = rootVariables(css);
+    const styling = config.styling ?? (major !== null ? "tailwind" : "inline");
+    const value: AppStyling = { styling, tokens: styling === "tailwind" ? tokens : [] };
+    stylingCache.set(cwd, { at: now, value });
+    // The components list shows inline apps' :root variables too.
+    inlineTokens.set(cwd, tokens);
+    return value;
+  });
+  const inlineTokens = new Map<string, ReadonlyArray<DesignSystemToken>>();
 
   const scan = Effect.fn("DesignStudio.scan")(function* (cwd: string, site: DesignSite) {
     const config = yield* readConfig(cwd);
@@ -213,14 +351,19 @@ const make = Effect.gen(function* () {
         ? { origin: preview.origin, sources: config.sources }
         : null,
       config.tokens,
+      yield* readStyling(cwd, config),
     );
+    const lint: Array<DesignLintIssue> = [];
+    const journeys = yield* readJourneys(cwd, config, site.origin, lint);
     return {
       cwd,
       initialized: preview !== null,
       origin: site.origin,
-      journeys: yield* readJourneys(cwd, config, site.origin),
+      journeys,
       roles: yield* readExports(cwd, ROLES_FILE),
       crashes: site.crashes(),
+      offSystemCount: lint.length,
+      offSystem: lint.slice(0, DESIGN_LINT_LIMIT),
     } satisfies DesignStudioState;
   });
 
@@ -593,6 +736,31 @@ const make = Effect.gen(function* () {
     if (wired !== source) yield* writeFile(cwd, entry, wired, true);
   });
 
+  /** Adds the dev-only source plugin to the app's Vite config, once. */
+  const wireVite = Effect.fn("DesignStudio.wireVite")(function* (
+    cwd: string,
+    app: string,
+    pluginPath: string,
+  ) {
+    for (const file of ReactApp.viteConfigFiles) {
+      const path = posixJoin(app, file);
+      const source = yield* readText(cwd, path);
+      if (source === null) continue;
+      const wired = ReactApp.wireViteConfig(
+        source,
+        ReactApp.relativeImport(path, pluginPath.replace(/\.ts$/, "")),
+      );
+      if (wired === null) {
+        return yield* new DesignStudioError({
+          cwd,
+          message: `Design Studio is set up, except one step: add studioSource() from "${pluginPath}" to the plugins in ${path}, e.g. plugins: [studioSource(), react()]. It tags elements with their source in dev so the design panel edits the right place. Then set up Design Studio again.`,
+        });
+      }
+      if (wired !== source) yield* writeFile(cwd, path, wired, true);
+      return;
+    }
+  });
+
   /** Everything `init` writes for a Vite + React app; see the service's `init`. */
   const setUpReactApp = Effect.fn("DesignStudio.setUpReactApp")(function* (
     cwd: string,
@@ -617,9 +785,14 @@ const make = Effect.gen(function* () {
 
     const studioRootPath = posixJoin(prototypes, "StudioRoot.tsx");
     const studioRoot = yield* readText(cwd, studioRootPath);
+    const design = NodePath.posix.relative(prototypes, DESIGN_STUDIO_FOLDER);
     if (studioRoot === null || studioRoot.startsWith(Templates.STUDIO_ROOT_MARKER)) {
-      const design = NodePath.posix.relative(prototypes, DESIGN_STUDIO_FOLDER);
       yield* writeFile(cwd, studioRootPath, Templates.studioRootTsx(design), true);
+    }
+    const pluginPath = posixJoin(prototypes, "studioSource.ts");
+    const plugin = yield* readText(cwd, pluginPath);
+    if (plugin === null || plugin.startsWith(Templates.STUDIO_SOURCE_MARKER)) {
+      yield* writeFile(cwd, pluginPath, Templates.studioSourceTs(design), true);
     }
     yield* writeFile(cwd, posixJoin(prototypes, "index.tsx"), Templates.PROTOTYPE_INDEX_TSX, false);
     yield* writeFile(cwd, ROLES_FILE, Templates.ROLES_TS, false);
@@ -639,6 +812,7 @@ const make = Effect.gen(function* () {
       yield* writeFile(cwd, `${MOCKS}/example/task.ts`, Templates.EXAMPLE_TASK_MOCKS_TS, false);
     }
     yield* wireApp(cwd, app, prototypes);
+    yield* wireVite(cwd, app, pluginPath);
   });
 
   const init: DesignStudio["Service"]["init"] = Effect.fn("DesignStudio.init")(function* (input) {
@@ -688,7 +862,171 @@ const make = Effect.gen(function* () {
     site.command(input.session, input.command);
   });
 
-  return DesignStudio.of({ state, changes, init, guide, inspect, inspectCommand });
+  /** Components by file, kept while the file's modification time is the same. */
+  const componentCache = new Map<
+    string,
+    Map<string, { readonly mtime: number; readonly components: ReadonlyArray<DesignComponent> }>
+  >();
+
+  /** `@/components/ui/button` when the app maps an alias such as `@/*` to `src/*`, else the workspace path. */
+  const importPathFor = (file: string, app: string, alias: string | null) => {
+    const bare = file.replace(COMPONENT_FILE, "");
+    const src = posixJoin(app, "src") + "/";
+    return alias !== null && bare.startsWith(src) ? `${alias}/${bare.slice(src.length)}` : bare;
+  };
+
+  /**
+   * A design.json `components` entry that names an installed package (`@acme/ui`, `@acme/ui/v2`):
+   * where it is, its manifest, and its declaration entry. Null for a folder entry.
+   */
+  const installedPackage = Effect.fn("DesignStudio.installedPackage")(function* (
+    cwd: string,
+    app: string,
+    entry: string,
+  ) {
+    const parts = entry.split("/");
+    const size = entry.startsWith("@") ? 2 : 1;
+    const name = parts.slice(0, size).join("/");
+    if (parts.length < size || !PACKAGE_NAME.test(name)) return null;
+    const subpath = parts.length > size ? `./${parts.slice(size).join("/")}` : ".";
+    for (const root of [posixJoin(app, "node_modules", name), posixJoin("node_modules", name)]) {
+      const manifest = yield* readText(cwd, posixJoin(root, "package.json"));
+      if (manifest === null) continue;
+      const types = packageTypesEntry(manifest, subpath);
+      return types === null ? null : { importPath: entry, manifest, types: posixJoin(root, types) };
+    }
+    return null;
+  });
+
+  /** A package's components, kept while its installed manifest is the same. */
+  const packageCache = new Map<
+    string,
+    { readonly manifest: string; readonly components: ReadonlyArray<DesignComponent> }
+  >();
+  const packageComponents = Effect.fn("DesignStudio.packageComponents")(function* (
+    cwd: string,
+    pkg: { readonly importPath: string; readonly manifest: string; readonly types: string },
+  ) {
+    const key = NodePath.join(cwd, pkg.types);
+    const hit = packageCache.get(key);
+    if (hit && hit.manifest === pkg.manifest) return hit.components;
+    const components = yield* declaredPackageComponents(pkg.types, pkg.importPath, (file) =>
+      readText(cwd, file),
+    );
+    packageCache.set(key, { manifest: pkg.manifest, components });
+    return components;
+  });
+
+  const components: DesignStudio["Service"]["components"] = Effect.fn("DesignStudio.components")(
+    function* (input) {
+      yield* guard(input.cwd);
+      const { cwd } = input;
+      const config = yield* readConfig(cwd);
+      const app = appOf(config);
+      const folders =
+        config.components.length > 0 ? config.components : [posixJoin(app, "src", "components")];
+      let alias: string | null = null;
+      for (const tsconfig of ["tsconfig.json", "tsconfig.app.json"]) {
+        const text = (yield* readText(cwd, posixJoin(app, tsconfig))) ?? "";
+        alias ??= SRC_ALIAS.exec(text)?.[1] ?? null;
+      }
+      const cache = componentCache.get(cwd) ?? new Map();
+      componentCache.set(cwd, cache);
+      const found: Array<DesignComponent> = [];
+      const seen = new Set<string>();
+      for (const folder of folders) {
+        const pkg = yield* installedPackage(cwd, app, folder);
+        if (pkg !== null) {
+          found.push(...(yield* packageComponents(cwd, pkg)));
+          continue;
+        }
+        const entries = yield* fs
+          .readDirectory(NodePath.join(cwd, folder), { recursive: true })
+          .pipe(Effect.orElseSucceed(() => []));
+        for (const entry of entries.toSorted()) {
+          const file = posixJoin(folder, entry.split(NodePath.sep).join("/"));
+          if (!COMPONENT_FILE.test(file) || NOT_COMPONENT_FILE.test(file)) continue;
+          if (/(^|\/)(node_modules|\.)/.test(entry) || seen.size >= MAX_COMPONENT_FILES) continue;
+          seen.add(file);
+          const info = yield* fs.stat(NodePath.join(cwd, file)).pipe(Effect.option);
+          const mtime = Option.match(info, {
+            onNone: () => -1,
+            onSome: (stat) =>
+              Option.match(stat.mtime, { onNone: () => -1, onSome: (d) => d.getTime() }),
+          });
+          const hit = cache.get(file);
+          if (hit && hit.mtime === mtime) {
+            found.push(...hit.components);
+            continue;
+          }
+          const text = (yield* readText(cwd, file)) ?? "";
+          const scanned = scanComponentFile(text, {
+            file,
+            importPath: importPathFor(file, app, alias),
+          });
+          cache.set(file, { mtime, components: scanned });
+          found.push(...scanned);
+        }
+      }
+      for (const file of cache.keys()) if (!seen.has(file)) cache.delete(file);
+      const styling = yield* readStyling(cwd, config);
+      return {
+        styling: styling.styling,
+        components: found,
+        tokens: styling.styling === "tailwind" ? styling.tokens : (inlineTokens.get(cwd) ?? []),
+      } satisfies DesignSystem;
+    },
+  );
+
+  const variant: DesignStudio["Service"]["variant"] = Effect.fn("DesignStudio.variant")(
+    function* (input) {
+      yield* guard(input.cwd);
+      const { cwd } = input;
+      const site = yield* siteFor(cwd);
+      const state = yield* site.refresh;
+      const journey = state.journeys.find((entry) => entry.name === input.journey);
+      const screen = journey?.screens.find((entry) => entry.id === input.screen);
+      if (!journey || !screen || !screen.variants.includes(input.variant)) {
+        return yield* new DesignStudioError({
+          cwd,
+          message: `There is no variant "${input.variant}" of that screen.`,
+        });
+      }
+      const variantFile = screenVariant(screen.file, input.variant);
+      const fail = failure(cwd, `Could not change ${variantFile}.`);
+      if (input.action === "delete") {
+        yield* fs.remove(NodePath.join(cwd, variantFile)).pipe(Effect.mapError(fail));
+      } else {
+        const previous = [
+          "previous",
+          ...Array.from({ length: 50 }, (_, index) => `previous-${index + 2}`),
+        ].find((name) => !screen.variants.includes(name) || name === input.variant)!;
+        const current = yield* fs
+          .readFileString(NodePath.join(cwd, screen.file))
+          .pipe(Effect.mapError(fail));
+        const chosen = yield* fs
+          .readFileString(NodePath.join(cwd, variantFile))
+          .pipe(Effect.mapError(fail));
+        yield* writeFile(cwd, screenVariant(screen.file, previous), current, true);
+        yield* writeFile(cwd, screen.file, chosen, true);
+        if (previous !== input.variant) {
+          yield* fs.remove(NodePath.join(cwd, variantFile)).pipe(Effect.mapError(fail));
+        }
+      }
+      yield* site.refresh;
+    },
+  );
+
+  return DesignStudio.of({
+    state,
+    changes,
+    init,
+    guide,
+    inspect,
+    inspectCommand,
+    components,
+    variant,
+  });
 });
 
 export const layer = Layer.effect(DesignStudio, make);

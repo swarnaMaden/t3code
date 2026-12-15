@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { type DesignSystemToken, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import * as DesignStudio from "../../../designStudio/DesignStudio.ts";
@@ -20,6 +20,30 @@ const callerCwd = Effect.gen(function* () {
   return cwd;
 });
 
+/**
+ * Token names by scale, short enough for an agent's context: Tailwind's palette (`red-500`) is
+ * named once per hue, after the app's own colors.
+ */
+const summarizeTokens = (tokens: ReadonlyArray<DesignSystemToken>): Record<string, string> => {
+  const byScale = new Map<string, Array<string>>();
+  const hues = new Set<string>();
+  for (const token of tokens) {
+    const palette = token.scale === "color" ? /^([a-z]+)-(\d{2,3})$/.exec(token.name) : null;
+    if (palette) {
+      hues.add(palette[1]!);
+      continue;
+    }
+    const names = byScale.get(token.scale) ?? [];
+    names.push(token.name);
+    byScale.set(token.scale, names);
+  }
+  const out = Object.fromEntries([...byScale].map(([scale, names]) => [scale, names.join(", ")]));
+  if (hues.size > 0) {
+    out.palette = `${[...hues].join(", ")}; each 50, 100 … 900, 950 (e.g. red-500)`;
+  }
+  return out;
+};
+
 const toFailure = (error: { readonly message: string }) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
 
@@ -31,6 +55,14 @@ export const layer = McpToolAccess.toLayer(DesignStudioToolkit, {
       const state = yield* designStudio.state({ cwd }).pipe(Effect.mapError(toFailure));
       const guide = yield* designStudio.guide({ cwd }).pipe(Effect.mapError(toFailure));
       return { state, guide };
+    }),
+  ),
+  design_components: McpToolAccess.readsAsCaller(() =>
+    Effect.gen(function* () {
+      const designStudio = yield* DesignStudio.DesignStudio;
+      const cwd = yield* callerCwd;
+      const system = yield* designStudio.components({ cwd }).pipe(Effect.mapError(toFailure));
+      return { ...system, tokens: summarizeTokens(system.tokens) };
     }),
   ),
   design_init: McpToolAccess.actsAsCaller(() =>

@@ -60,6 +60,30 @@ export const wireEntry = (source: string, importPath: string): string | null => 
   return `import { WithPrototypes } from "${importPath}";\n${body}`;
 };
 
+/**
+ * The Vite config with `studioSource()` first in its plugins, imported from `importPath`.
+ * Unchanged when it has it; null when it has no single `plugins: [` list to add it to.
+ */
+export const wireViteConfig = (source: string, importPath: string): string | null => {
+  if (source.includes("studioSource")) return source;
+  const lists = [...source.matchAll(/\bplugins\s*:\s*\[/g)];
+  const [list] = lists;
+  if (lists.length !== 1 || !list) return null;
+  const at = list.index + list[0].length;
+  const body = `${source.slice(0, at)}studioSource(), ${source.slice(at)}`;
+  return `import { studioSource } from "${importPath}";\n${body}`;
+};
+
+/**
+ * The path a Vite config serves the app under, as `"/teams/"`, from a literal `base: "/teams"`.
+ * `"/"` without one, or when it is relative or not a literal: Vite serves dev from `/` then.
+ */
+export const viteBase = (source: string): string => {
+  const base = /\bbase\s*:\s*(["'`])(\/[^"'`$]*)\1/.exec(source)?.[2];
+  if (base === undefined) return "/";
+  return base.endsWith("/") ? base : `${base}/`;
+};
+
 /** `./prototype` from `src/main.tsx` to `src/prototype`; both workspace-relative. */
 export const relativeImport = (fromFile: string, toDir: string): string => {
   const relative = NodePath.posix.relative(NodePath.posix.dirname(fromFile), toDir);

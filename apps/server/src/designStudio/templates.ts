@@ -15,6 +15,7 @@ export const STUDIO_ROOT_MARKER =
 export const studioRootTsx = (design: string) => String.raw`${STUDIO_ROOT_MARKER}
 //
 // Contract (stable): renders src/prototype/<journey>/<screen>.tsx for /prototype/<journey>/<screen>.
+//   ?variant=<name>  renders <screen>--<name>.tsx instead, a variant of the screen
 //   ?state=<name>  starts MSW with that export of design/mocks/<journey>/<screen>.ts ("ready" when missing)
 //   ?as=<role>     adds that export of design/mocks/roles.ts (the mocked user)
 //   ?theme=light|dark  applies the theme the way design/design.json "theme" says ("class" or an attribute)
@@ -32,9 +33,13 @@ const mocks = import.meta.glob<Module>("${design}/mocks/*/*.ts");
 const roles = import.meta.glob<Module>("${design}/mocks/roles.ts");
 const config = import.meta.glob<Module>("${design}/design.json", { eager: true, import: "default" });
 
+// The app's Vite base, "/" or e.g. "/teams/"; screen routes are written without it.
+const BASE = import.meta.env.BASE_URL;
 const params = new URLSearchParams(location.search);
-const [, journey = "", screen = ""] = /^\/prototype\/([^/]+)\/([^/]+)\/?$/.exec(location.pathname) ?? [];
-const loadScreen = screens["./" + journey + "/" + screen + ".tsx"];
+const [, journey = "", screen = ""] = /^prototype\/([^/]+)\/([^/]+)\/?$/.exec(location.pathname.slice(BASE.length)) ?? [];
+const variant = params.get("variant");
+const screenFile = screen + (variant ? "--" + variant : "") + ".tsx";
+const loadScreen = screens["./" + journey + "/" + screenFile];
 const Screen = loadScreen ? lazy(loadScreen) : null;
 
 /** Tells Design Studio how this screen is doing; the newest report per path wins. */
@@ -46,6 +51,16 @@ function report(crash: Crash | null) {
   }).catch(() => undefined);
 }
 report(null);
+
+// Screens link with base-free hrefs ("/prototype/<journey>/<id>"); under a base, follow them there.
+if (BASE !== "/") {
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("a") : null;
+    if (!link || link.origin !== location.origin || !link.pathname.startsWith("/prototype/")) return;
+    event.preventDefault();
+    location.assign(BASE + link.pathname.slice(1) + link.search + link.hash);
+  });
+}
 
 function applyTheme() {
   const theme = params.get("theme");
@@ -88,15 +103,23 @@ const mocksReady = (async () => {
   const scenarios = (await mocks["${design}/mocks/" + journey + "/" + screen + ".ts"]?.()) ?? {};
   const people = (await roles["${design}/mocks/roles.ts"]?.()) ?? {};
   const worker = setupWorker();
-  await worker.start({ onUnhandledRequest: "bypass", quiet: true });
+  await worker.start({
+    onUnhandledRequest: "bypass",
+    quiet: true,
+    serviceWorker: { url: BASE + "mockServiceWorker.js" },
+  });
   await controlledByWorker();
   worker.use(...handlers(scenarios, params.get("state") ?? "ready"), ...handlers(people, params.get("as")));
 })();
 
 /** The first app file in an error's stack or message, e.g. "/src/prototype/example/tasks.tsx". */
 function fileOf(error: Error): string | null {
-  const match = /https?:\/\/[^/\s]+(\/(?!node_modules\/|@)[^?:\s)]+)/.exec((error.stack ?? "") + "\n" + error.message);
-  return match?.[1] ?? null;
+  const text = (error.stack ?? "") + "\n" + error.message;
+  for (const [, path = ""] of text.matchAll(/https?:\/\/[^/\s]+(\/[^?:\s)]+)/g)) {
+    const file = path.startsWith(BASE) ? "/" + path.slice(BASE.length) : path;
+    if (!/^\/(node_modules\/|@)/.test(file)) return file;
+  }
+  return null;
 }
 
 class Boundary extends Component<{ children: ReactNode }, { error: Error | null }> {
@@ -152,7 +175,7 @@ export default function StudioRoot() {
   }, []);
 
   if (Screen === null) {
-    return <p style={{ margin: 16 }}>No screen at {location.pathname}. Add src/prototype/{journey || "<journey>"}/{screen || "<screen>"}.tsx.</p>;
+    return <p style={{ margin: 16 }}>No screen at {location.pathname}. Add src/prototype/{journey || "<journey>"}/{screen ? screenFile : "<screen>.tsx"}.</p>;
   }
   if (started instanceof Error) {
     return <Boundary><Throw error={new Error("Mock Service Worker did not start: " + started.message)} /></Boundary>;
@@ -184,12 +207,83 @@ const StudioRoot = import.meta.env.DEV ? lazy(() => import("./StudioRoot")) : nu
 
 /** In dev, /prototype/* paths show Design Studio screens; every other path shows the app. */
 export function WithPrototypes(props: { children: ReactNode }) {
-  if (StudioRoot === null || !location.pathname.startsWith("/prototype/")) return props.children;
+  const prototype = import.meta.env.BASE_URL + "prototype/";
+  if (StudioRoot === null || !location.pathname.startsWith(prototype)) return props.children;
   return (
     <Suspense fallback={null}>
       <StudioRoot />
     </Suspense>
   );
+}
+`;
+
+/** First line of studioSource.ts. Init refreshes the file only while it starts with this line. */
+export const STUDIO_SOURCE_MARKER =
+  '// studio-source: written by T3 Code\'s Design Studio. "design init" refreshes it; delete this line to keep your edits.';
+
+/**
+ * `<app>/src/prototype/studioSource.ts`, a Vite plugin the app's config adds. In dev only, it
+ * swaps React's JSX dev runtime for one that tags elements with where they are written, which
+ * every React version and JSX transform passes to it. Builds and tests never load it.
+ */
+export const studioSourceTs = (design: string) => String.raw`${STUDIO_SOURCE_MARKER}
+//
+// Dev server only (not builds, not tests): each DOM element written in the app gets
+// data-t3-src="<file>:<line>:<column>", and each component element (<Button>) records where it is
+// used, so Design Studio's design panel changes the exact place an element is written. It also
+// lets the dev server read design/ (mocks, design.json) when that folder is outside the app.
+import { searchForWorkspaceRoot, type Plugin } from "vite";
+
+const DESIGN = decodeURIComponent(new URL("${design}/", import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+
+const RUNTIME = "\0t3-studio-jsx-dev-runtime";
+
+const RUNTIME_CODE = [
+  'import { Fragment, jsxDEV as reactJsxDEV } from "react/jsx-dev-runtime";',
+  "export { Fragment };",
+  "const sources = (window.__t3StudioSources ??= new WeakMap());",
+  "export function jsxDEV(type, props, key, isStatic, source, self) {",
+  "  const at = source && source.fileName ? source : null;",
+  '  if (at && typeof type === "string" && props && !("data-t3-src" in props)) {',
+  '    props = { ...props, "data-t3-src": at.fileName + ":" + at.lineNumber + ":" + at.columnNumber };',
+  "  }",
+  "  const element = reactJsxDEV(type, props, key, isStatic, source, self);",
+  '  if (at && typeof type !== "string" && element && element.props) sources.set(element.props, at);',
+  "  return element;",
+  "}",
+].join("\n");
+
+export function studioSource(): Plugin {
+  let root = ".";
+  return {
+    name: "t3-studio-source",
+    enforce: "pre",
+    apply: (_config, env) => env.command === "serve" && env.mode !== "test",
+    // Setting fs.allow drops Vite's own workspace root, so it is kept beside design/.
+    config: (config) => ({
+      server: {
+        fs: {
+          allow: config.server?.fs?.allow
+            ? [DESIGN]
+            : [searchForWorkspaceRoot(config.root ?? "."), DESIGN],
+        },
+      },
+    }),
+    configResolved(resolved) {
+      root = resolved.root;
+    },
+    resolveId(id, importer) {
+      // design/ may sit outside the app, above its node_modules: resolve its packages from the app.
+      if (importer?.startsWith(DESIGN) && /^[\w@]/.test(id)) {
+        return this.resolve(id, root + "/index.html", { skipSelf: true });
+      }
+      if (id !== "react/jsx-dev-runtime" || !importer || importer === RUNTIME) return null;
+      return importer.includes("/node_modules/") ? null : RUNTIME;
+    },
+    load(id) {
+      return id === RUNTIME ? RUNTIME_CODE : null;
+    },
+  };
 }
 `;
 
@@ -205,28 +299,40 @@ product, move its component into a real route and its mocks into the app's tests
 - \`${prototypes}/<journey>/journey.json\`:
   \`{ "title", "entry", "screens": { "<id>": { "title", "route": "/prototype/<journey>/<id>" } } }\`
 - \`${prototypes}/<journey>/<id>.tsx\`: one screen, a default-exported component.
+- \`${prototypes}/<journey>/<id>--<variant>.tsx\`: a variant of the screen, opened with
+  \`?variant=<variant>\`. Same route and mocks.
 - \`design/mocks/<journey>/<id>.ts\`: the screen's states. Each named export is a state, a list of
   MSW handlers: \`export const ready = [http.get("/api/tasks", () => HttpResponse.json(tasks))]\`.
   Use \`ready\`, \`empty\`, \`error\` and \`loading\` (\`await delay("infinite")\`) where they fit.
   \`ready\` is the default; the studio lists the exports in source order.
 - \`design/mocks/roles.ts\`: mocked users, one named export per role, each a list of handlers for
   the app's auth or user endpoint. The first is the default.
-- \`${prototypes}/StudioRoot.tsx\` and \`index.tsx\` run the screens. Don't edit them.
+- \`${prototypes}/StudioRoot.tsx\`, \`index.tsx\` and \`studioSource.ts\` run the screens. Don't edit them.
 
 ## Every screen
 
+- Build from the design system. Call \`design_components\` first: use its components (import them
+  by \`importPath\`, pick their props and variants) instead of raw markup, and its tokens for
+  spacing, color, radius and type (in Tailwind, classes such as \`p-4\`, \`text-muted-foreground\`).
+  No arbitrary values (\`p-[13px]\`), raw hex or raw px: the studio counts them as off-system.
 - Fetch real API paths with the app's own data code; never hard-code data in the screen. A state
   changes what the mocks return, not what the screen renders.
-- Reuse the app's components and styles. A screen renders outside the app's root component, so
-  wrap it in any provider it needs.
+- A screen renders outside the app's root component, so wrap it in any provider it needs.
 - Link screens with plain links: \`<a href="/prototype/<journey>/<id>">\`.
 - Add the screen to \`journey.json\` and give it a mocks file, then check every state.
 
+## Variants
+
+Asked for N variants of a screen, or of one element on it: write one \`<id>--<variant>.tsx\` per
+variant, copied from \`<id>.tsx\`, each with a short kebab-case name saying what it tries
+(\`dense\`, \`card-grid\`). Change only what the variant explores and leave \`<id>.tsx\` as it is.
+The designer compares them side by side in the studio and makes one the default there.
+
 ## Feedback from the preview
 
-A preview URL's path is the screen's route; \`?state=\`, \`?as=\` and \`?theme=\` pick the state, role
-and theme. Edit the screen's file; the open preview updates by itself. Look at the result before
-you finish.
+A preview URL's path is the screen's route; \`?variant=\`, \`?state=\`, \`?as=\` and \`?theme=\` pick
+the variant, state, role and theme. Edit the screen's file; the open preview updates by itself.
+Look at the result before you finish.
 `;
 
 /** Claude Code reads nested CLAUDE.md files, not AGENTS.md; this imports the same guide. */
@@ -357,7 +463,7 @@ export const signedOut = [http.get("/api/me", () => new HttpResponse(null, { sta
 
 /**
  * The board, served at `/__studio/board` from memory (never written to the project). Every
- * screen as a live thumbnail; `?screen=<journey>/<id>` compares one screen's states. Also
+ * screen as a live thumbnail; `?screen=<journey>/<id>` compares one screen's variants and states. Also
  * `?journey=`, `?theme=` and `?frame=phone|tablet|desktop`. Reloads its list when the studio's
  * state changes; screens update themselves through the app's dev server.
  */
@@ -410,8 +516,9 @@ export const STUDIO_BOARD_HTML = String.raw`<!doctype html>
     return node;
   }
 
-  function screenUrl(screen, state, role) {
+  function screenUrl(screen, state, role, variant) {
     var params = new URLSearchParams();
+    if (variant) params.set("variant", variant);
     if (state) params.set("state", state);
     if (role) params.set("as", role);
     if (theme === "light" || theme === "dark") params.set("theme", theme);
@@ -419,8 +526,8 @@ export const STUDIO_BOARD_HTML = String.raw`<!doctype html>
     return screen.url + (search ? "?" + search : "");
   }
 
-  function card(screen, state, role, detail) {
-    var url = screenUrl(screen, state, role);
+  function card(screen, state, role, detail, variant) {
+    var url = screenUrl(screen, state, role, variant);
     var scale = frame.thumb / frame.width;
     var iframe = el("iframe", {
       src: url, loading: "lazy", tabindex: "-1", scrolling: "no", "aria-hidden": "true",
@@ -443,16 +550,30 @@ export const STUDIO_BOARD_HTML = String.raw`<!doctype html>
     state.journeys.forEach(function (journey) {
       if (journeyOnly && journey.name !== journeyOnly) return;
       var cards = [];
+      var variantCards = [];
       journey.screens.forEach(function (screen) {
         if (only && only !== journey.name + "/" + screen.id) return;
         if (!only) return cards.push(card(screen, screen.states[0] || null, role, ""));
+        var first = screen.states[0] || null;
+        var variants = screen.variants || [];
+        if (variants.length > 0) {
+          variantCards.push(card(screen, first, role, "default", null));
+          variants.forEach(function (v) { variantCards.push(card(screen, first, role, v, v)); });
+        }
         var states = screen.states.length > 0 ? screen.states : [null];
         states.forEach(function (s) { cards.push(card(screen, s, role, s || "")); });
       });
       if (cards.length === 0) return;
-      shown += cards.length;
+      shown += cards.length + variantCards.length;
+      var title = journey.title || journey.name;
+      if (variantCards.length > 0) {
+        root.appendChild(el("section", {}, [
+          el("h2", {}, [title + " · variants"]),
+          el("div", { class: "grid" }, variantCards),
+        ]));
+      }
       root.appendChild(el("section", {}, [
-        el("h2", {}, [journey.title || journey.name]),
+        el("h2", {}, [variantCards.length > 0 ? title + " · states" : title]),
         el("div", { class: "grid" }, cards),
       ]));
     });
