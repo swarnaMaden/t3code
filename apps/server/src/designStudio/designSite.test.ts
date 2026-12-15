@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - the test runs a real app server for the site to forward to.
-// @effect-diagnostics globalFetchInEffect:off - a browser fetches these URLs; plain fetch is the honest client.
+// oxlint-disable effecttsgo/node-builtin-import -- the test runs a real app server for the site to forward to.
+// oxlint-disable effecttsgo/global-fetch-in-effect -- a browser fetches these URLs; plain fetch is the honest client.
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";

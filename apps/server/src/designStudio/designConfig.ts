@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - pure posix normalization of a path read from design.json.
+// oxlint-disable effecttsgo/node-builtin-import -- pure posix normalization of a path read from design.json.
 import * as NodePath from "node:path";
 
 import { DESIGN_STUDIO_FOLDER } from "@t3tools/contracts";

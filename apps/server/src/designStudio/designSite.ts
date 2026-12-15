@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a raw HTTP server keeps SSE responses open and proxies the app's HMR socket.
+// oxlint-disable effecttsgo/node-builtin-import -- a raw HTTP server keeps SSE responses open and proxies the app's HMR socket.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";

@@ -103,6 +103,8 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
+import * as DesignStudio from "../designStudio/DesignStudio.ts";
+import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
 
 const layerOfflineHttpClient = Layer.succeed(
@@ -303,6 +305,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(DesignStudio.layer.pipe(Layer.provide(KnownWorkspaces.layer))),
   Layer.provide(layerPeersAndHandoff),
 );
 

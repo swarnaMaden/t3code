@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - pure posix path math on workspace-relative paths.
+// oxlint-disable effecttsgo/node-builtin-import -- pure posix path math on workspace-relative paths.
 import * as NodePath from "node:path";
 
 /**

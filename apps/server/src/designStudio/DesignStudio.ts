@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - recursive fs.watch reports the changed file's path, and init picks a free port.
-// @effect-diagnostics globalFetchInEffect:off - probes whether a local dev server answers; any response counts.
+// oxlint-disable effecttsgo/node-builtin-import -- recursive fs.watch reports the changed file's path, and init picks a free port.
+// oxlint-disable effecttsgo/global-fetch-in-effect -- probes whether a local dev server answers; any response counts.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";

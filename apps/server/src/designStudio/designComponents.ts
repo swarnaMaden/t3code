@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - pure posix joins of workspace-relative paths.
+// oxlint-disable effecttsgo/node-builtin-import -- pure posix joins of workspace-relative paths.
 import * as NodePath from "node:path";
 
 import type { DesignComponent, DesignLintIssue } from "@t3tools/contracts";
