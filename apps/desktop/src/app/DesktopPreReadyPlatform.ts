@@ -20,6 +20,7 @@ import {
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
 } from "./DesktopLinuxUrlHandler.ts";
+import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 
 export interface DesktopPreReadyCommandLineReader {
@@ -39,11 +40,27 @@ function readCommandLineSwitchValue(
   return value.length > 0 ? value : null;
 }
 
+const isBlank = (value: string | undefined) => !value?.trim();
+
+/** process.env with a local build's defaults. A copy, so no child process inherits them. */
+function startupEnvironment(homeDirectory: string): NodeJS.ProcessEnv {
+  const localBuild = ElectronApp.readLocalBuild();
+  if (!localBuild) return process.env;
+  const { T3CODE_DESKTOP_PROFILE: profile, T3CODE_HOME: t3Home } = process.env;
+  return {
+    ...process.env,
+    T3CODE_DESKTOP_PROFILE: isBlank(profile) ? localBuild.profile : profile,
+    T3CODE_HOME: isBlank(t3Home)
+      ? NodePath.posix.join(homeDirectory, localBuild.homeDirectoryName)
+      : t3Home,
+  };
+}
+
 export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
 ): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions =>
   DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
-    env: process.env,
+    env: startupEnvironment(homeDirectory),
     homeDirectory,
     joinPath: NodePath.posix.join,
     readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
@@ -80,7 +97,7 @@ export const make = Effect.gen(function* () {
 
     if (linux !== null) {
       DesktopEarlyElectronStartup.restoreEarlyLinuxDeviceScaleFactor({
-        env: process.env,
+        env: startupEnvironment(homeDirectory),
         homeDirectory,
         joinPath: NodePath.posix.join,
         commandLine: Electron.app.commandLine,
@@ -170,9 +187,13 @@ export const make = Effect.gen(function* () {
             displayName: resolveDesktopAppBranding({
               isDevelopment: linux.isDevelopment,
               appVersion: Electron.app.getVersion(),
+              localBuild: ElectronApp.readLocalBuild(),
             }).displayName,
             execTarget,
-            scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
+            scheme:
+              linux.profile === null
+                ? ElectronProtocol.getDesktopScheme(linux.isDevelopment)
+                : null,
             ...(iconPath === undefined ? {} : { iconPath }),
           }),
           "utf8",

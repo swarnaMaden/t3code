@@ -453,14 +453,17 @@ const formatNodePtyProbeFailureReason = (exitCode: number): string | null =>
 // Capture login-shell PATH because the server launches provider CLIs by name.
 const RESOLVED_PATH_LINE = `printf 'resolvedPath:%s\\n' "$PATH"`;
 // wsl.exe --exec skips the profile, so the server only sees a profile-exported T3CODE_HOME if passed on.
-const T3_HOME_LINE = `printf 't3Home:%s\\n' "\${T3CODE_HOME:-}"`;
+// A local build names its own default, so its server never opens the official app's ~/.t3.
+const t3HomeLine = (homeDirectoryName: string | undefined) =>
+  `printf 't3Home:%s\\n' "\${T3CODE_HOME:-${homeDirectoryName ? `$HOME/${homeDirectoryName}` : ""}}"`;
 
 const NODE_PTY_PROBE_SCRIPT = (
   linuxServerDir: string,
+  homeDirectoryName: string | undefined,
 ) => `printf 'nodePath:%s\\n' "$(command -v node 2>/dev/null)"
 printf 'nodeVersion:%s\\n' "$(node -p 'process.versions.node' 2>/dev/null)"
 ${RESOLVED_PATH_LINE}
-${T3_HOME_LINE}
+${t3HomeLine(homeDirectoryName)}
 cd ${shellQuote(linuxServerDir)} && node <<'NODE' >/dev/null 2>&1
 // The WSL Node can't read inside app.asar, so confirm what the server needs is
 // unpacked on the real filesystem before reporting the backend healthy. Exit 3
@@ -488,8 +491,8 @@ NODE`;
 
 // Resolve version-managed Node for providers without making runtime readiness depend on it.
 // The install script already ran the staged t3, so running it again here only adds a second startup.
-export const buildWslRuntimeProbeScript = () =>
-  `bash -lc ${shellQuote(`${buildWslNodeEnvPreamble()}${RESOLVED_PATH_LINE}\n${T3_HOME_LINE}`)} 2>/dev/null || ${RESOLVED_PATH_LINE}`;
+export const buildWslRuntimeProbeScript = (homeDirectoryName?: string) =>
+  `bash -lc ${shellQuote(`${buildWslNodeEnvPreamble()}${RESOLVED_PATH_LINE}\n${t3HomeLine(homeDirectoryName)}`)} 2>/dev/null || ${RESOLVED_PATH_LINE}`;
 
 const TOOLCHAIN_CHECK_SCRIPT = [
   "for tool in node make g++ python3; do",
@@ -606,10 +609,16 @@ const formatMissingToolsReason = (
 
 const probeWslRuntimeImpl = Effect.fn("DesktopWslEnvironment.probeWslRuntimeImpl")(function* (
   distro: string | null,
+  homeDirectoryName: string | undefined,
 ): Effect.fn.Return<ProbeWslRuntimeResult, never, ChildProcessSpawner.ChildProcessSpawner> {
-  const probe = yield* runWslShell(distro, buildWslRuntimeProbeScript(), PROBE_TIMEOUT, {
-    resolveNode: false,
-  });
+  const probe = yield* runWslShell(
+    distro,
+    buildWslRuntimeProbeScript(homeDirectoryName),
+    PROBE_TIMEOUT,
+    {
+      resolveNode: false,
+    },
+  );
   const transportFailureReason = formatWslShellTransportFailureReason(
     probe.transportFailure,
     "the login-shell PATH",
@@ -631,6 +640,7 @@ const ensureNodePtyImpl = Effect.fn("DesktopWslEnvironment.ensureNodePtyImpl")(f
   distro: string | null,
   linuxRepoRoot: string,
   options: EnsureWslNodePtyOptions = {},
+  homeDirectoryName?: string,
 ): Effect.fn.Return<EnsureWslNodePtyResult, never, ChildProcessSpawner.ChildProcessSpawner> {
   // node-pty lives in the apps/server workspace's node_modules; resolve from
   // there rather than the monorepo root, where Bun's hoist layout omits it.
@@ -638,7 +648,7 @@ const ensureNodePtyImpl = Effect.fn("DesktopWslEnvironment.ensureNodePtyImpl")(f
 
   const probe = yield* runWslShell(
     distro,
-    NODE_PTY_PROBE_SCRIPT(linuxServerDir),
+    NODE_PTY_PROBE_SCRIPT(linuxServerDir, homeDirectoryName),
     PROBE_TIMEOUT,
     options,
   );
@@ -1345,11 +1355,20 @@ export const layer = Layer.effect(
         return provideSpawner(pruneWslRuntimesImpl(distro, runtimeId, t3Home));
       }),
       probeRuntime: Effect.fn("desktop.wsl.probeRuntime")(function (distro) {
-        return provideSpawner(probeWslRuntimeImpl(distro));
+        return provideSpawner(
+          probeWslRuntimeImpl(distro, environment.localBuild?.homeDirectoryName),
+        );
       }),
       ensureNodePty: Effect.fn("desktop.wsl.ensureNodePty")(
         function (distro, linuxAppRoot, options) {
-          return provideSpawner(ensureNodePtyImpl(distro, linuxAppRoot, options));
+          return provideSpawner(
+            ensureNodePtyImpl(
+              distro,
+              linuxAppRoot,
+              options,
+              environment.localBuild?.homeDirectoryName,
+            ),
+          );
         },
       ),
     });

@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Read before ready, where startup must not yield.
+import * as NodeFS from "node:fs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -7,13 +9,27 @@ import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
+import {
+  parseDesktopLocalBuild,
+  type DesktopLocalBuild,
+} from "../../../../scripts/lib/desktop-local-build.ts";
+
 export interface ElectronAppMetadata {
   readonly appVersion: string;
   readonly appPath: string;
   readonly isPackaged: boolean;
   readonly resourcesPath: string;
   readonly runningUnderArm64Translation: boolean;
+  readonly localBuild: DesktopLocalBuild | undefined;
 }
+
+/** The identity `--design-studio` baked into this package, or undefined for every other build. */
+export const readLocalBuild = (): DesktopLocalBuild | undefined =>
+  Electron.app.isPackaged
+    ? parseDesktopLocalBuild(
+        NodeFS.readFileSync(`${Electron.app.getAppPath()}/package.json`, "utf8"),
+      )
+    : undefined;
 
 export class ElectronAppMetadataReadError extends Schema.TaggedError<ElectronAppMetadataReadError>()(
   "ElectronAppMetadataReadError",
@@ -138,6 +154,7 @@ export const make = ElectronApp.of({
       isPackaged: Electron.app.isPackaged,
       resourcesPath: process.resourcesPath,
       runningUnderArm64Translation: Electron.app.runningUnderARM64Translation === true,
+      localBuild: readLocalBuild(),
     };
   }),
   name: Effect.sync(() => Electron.app.name),

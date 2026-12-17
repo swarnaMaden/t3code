@@ -26,6 +26,7 @@ type EarlyLinuxElectronOptionsInput = EarlyDesktopSettingsInput;
 
 export interface EarlyLinuxElectronOptions {
   readonly isDevelopment: boolean;
+  readonly profile: string | null;
   readonly linuxDesktopEntryName: string;
   readonly passwordStore: LinuxPasswordStoreSwitch | null;
 }
@@ -33,6 +34,7 @@ export interface EarlyLinuxElectronOptions {
 /**
  * `T3CODE_DESKTOP_PROFILE` runs a second packaged app (e.g. a fork build) beside the installed one:
  * its own Electron profile and desktop entry, and it never claims the `t3code://` handler.
+ * `--design-studio` builds carry a default for it and for `T3CODE_HOME` in their package.json.
  */
 export const resolveDesktopProfile = (value: string | undefined): string | null => {
   const profile = trimNonEmpty(value);
@@ -169,12 +171,11 @@ export function resolveEarlyLinuxElectronOptions(
 ): EarlyLinuxElectronOptions {
   const preference = resolveEarlyLinuxPasswordStorePreference(input);
   const isDevelopment = isDevelopmentEnvironment(input.env);
+  const profile = resolveDesktopProfile(input.env.T3CODE_DESKTOP_PROFILE);
   return {
     isDevelopment,
-    linuxDesktopEntryName: resolveLinuxDesktopEntryName(
-      isDevelopment,
-      resolveDesktopProfile(input.env.T3CODE_DESKTOP_PROFILE),
-    ),
+    profile,
+    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment, profile),
     passwordStore: resolveLinuxPasswordStoreSwitch({
       preference,
       env: input.env,

@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { DESIGN_STUDIO_BUILD } from "../../../../scripts/lib/desktop-local-build.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
 
@@ -71,5 +72,23 @@ describe("DesktopEnvironment", () => {
       assert.equal(development.stateDir, "/Users/alice/.t3/dev");
       assert.equal(production.stateDir, "/Users/alice/.t3/userdata");
     }),
+  );
+
+  it.effect(
+    "keeps a Design Studio build out of the official app's data unless told otherwise",
+    () =>
+      Effect.gen(function* () {
+        const build = { isPackaged: true, localBuild: DESIGN_STUDIO_BUILD };
+        const defaults = yield* makeEnvironment(build);
+        const overridden = yield* makeEnvironment(build, {
+          T3CODE_HOME: "/data/t3",
+          T3CODE_DESKTOP_PROFILE: "other",
+        });
+
+        assert.equal(defaults.stateDir, "/Users/alice/.t3-design-studio/userdata");
+        assert.equal(defaults.profile, "design-studio");
+        assert.equal(overridden.stateDir, "/data/t3/userdata");
+        assert.equal(overridden.profile, "other");
+      }),
   );
 });

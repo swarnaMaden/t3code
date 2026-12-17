@@ -46,12 +46,15 @@ import {
   WSL_RUNTIME_ARCHIVE_NAME,
   wslRuntimeArchiveStem,
 } from "./build-desktop-artifact.ts";
+import { DESIGN_STUDIO_BUILD, type DesktopLocalBuild } from "./lib/desktop-local-build.ts";
 import {
   ReleasePackageManifestError,
   releasePackageFiles,
 } from "./update-release-package-versions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 // Keeps pnpm from auto-installing TypeScript, a types-only peer, into the app.
 
@@ -356,6 +359,53 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           releaseType: "release",
         },
       ]);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+        ),
+      ),
+    ),
+  );
+
+  // Sharing any of these would replace official T3 Code or open its data on a teammate's machine.
+  it.effect("keeps a Design Studio build's identity apart from the official app", () =>
+    Effect.gen(function* () {
+      const configs = (localBuild?: DesktopLocalBuild) =>
+        Effect.forEach(
+          [
+            ["mac", "dmg"],
+            ["win", "nsis"],
+            ["linux", "AppImage"],
+          ] as const,
+          ([platform, target]) =>
+            createBuildConfig(
+              platform,
+              target,
+              "0.0.33",
+              false,
+              true,
+              undefined,
+              undefined,
+              false,
+              "x64",
+              localBuild,
+            ),
+        );
+
+      for (const config of yield* configs()) {
+        assert.equal(config.appId, "com.t3tools.t3code");
+        assert.equal(config.productName, "T3 Code (Beta)");
+        assert.equal(config.artifactName, "T3-Code-${version}-${arch}.${ext}");
+        assert.isNotNull(config.publish);
+      }
+      const separate = yield* configs(DESIGN_STUDIO_BUILD);
+      for (const config of separate) {
+        assert.equal(config.appId, "com.t3tools.t3code.designstudio");
+        assert.equal(config.productName, "T3 Code (Design Studio)");
+        assert.isNull(config.publish);
+        assert.notInclude(yield* encodeJson(config), '"t3code"');
+      }
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
