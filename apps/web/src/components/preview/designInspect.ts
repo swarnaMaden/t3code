@@ -13,7 +13,7 @@ export type TokenKind =
   | "border";
 
 /** A Tailwind theme scale, as the screen reports it, and the kind of field that offers it. */
-const SCALE_KIND: Record<NonNullable<DesignToken["scale"]>, TokenKind> = {
+const SCALE_KIND: Record<NonNullable<DesignToken["scale"]>, TokenKind | null> = {
   spacing: "space",
   color: "color",
   radius: "radius",
@@ -22,6 +22,8 @@ const SCALE_KIND: Record<NonNullable<DesignToken["scale"]>, TokenKind> = {
   leading: "leading",
   opacity: "opacity",
   border: "border",
+  // No field sets a shadow; agents use these.
+  shadow: null,
 };
 
 const LENGTH = /^-?[\d.]+(px|rem|em)$/;

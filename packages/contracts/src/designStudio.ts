@@ -123,6 +123,7 @@ export const DesignSystemToken = Schema.Struct({
     "leading",
     "opacity",
     "border",
+    "shadow",
   ]),
   /** A CSS value a page can resolve: `calc(var(--spacing) * 4)`, `var(--color-primary)`, `0.5rem`. */
   value: Schema.String.check(Schema.isMaxLength(200)),

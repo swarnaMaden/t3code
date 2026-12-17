@@ -51,7 +51,12 @@ import { DESIGN_CONFIG_FILE, type DesignConfig, parseDesignConfig } from "./desi
 import { type AppStyling, designSite } from "./designSite.ts";
 import * as ReactApp from "./reactApp.ts";
 import { parseMockExports, scanJourney, screenVariant } from "./scanJourney.ts";
-import { tailwind3Tokens, tailwind4Tokens, tailwindMajor } from "./tailwindTheme.ts";
+import {
+  tailwind3ThemeTokens,
+  tailwind3Tokens,
+  tailwind4Tokens,
+  tailwindMajor,
+} from "./tailwindTheme.ts";
 import * as Templates from "./templates.ts";
 
 type DesignSite = Effect.Success<ReturnType<typeof designSite>>;
@@ -143,6 +148,17 @@ const freePort = Effect.callback<number>((resume) => {
   });
   server.on("error", () => resume(Effect.succeed(5173)));
 });
+
+/** The app's resolved Tailwind 3 theme from its dev server's studioSource; null without an answer. */
+const servedTailwindTheme = (origin: string) =>
+  Effect.tryPromise({
+    try: async (): Promise<unknown> => {
+      const url = new URL(Templates.TAILWIND_THEME_PATH, origin);
+      const response = await fetch(url, { signal: AbortSignal.timeout(3000) });
+      return await response.json();
+    },
+    catch: () => "no theme",
+  }).pipe(Effect.orElseSucceed(() => null));
 
 const posixJoin = (...parts: ReadonlyArray<string>) => NodePath.posix.join(...parts);
 
@@ -331,7 +347,10 @@ const make = Effect.gen(function* () {
       for (const ext of ["ts", "js", "cjs", "mjs"]) {
         configText ||= (yield* readText(cwd, posixJoin(app, `tailwind.config.${ext}`))) ?? "";
       }
-      tokens = tailwind3Tokens(configText);
+      // Only the running app can resolve presets and plugins; the config's text is the fallback.
+      const theme =
+        config.preview === null ? null : yield* servedTailwindTheme(config.preview.origin);
+      tokens = tailwind3ThemeTokens(theme) ?? tailwind3Tokens(configText);
     } else tokens = rootVariables(css);
     const styling = config.styling ?? (major !== null ? "tailwind" : "inline");
     const value: AppStyling = { styling, tokens: styling === "tailwind" ? tokens : [] };
@@ -490,9 +509,18 @@ const make = Effect.gen(function* () {
 
   const openSite = Effect.fn("DesignStudio.openSite")(function* (cwd: string) {
     const crashReports = yield* Queue.unbounded<void>();
-    const site = yield* designSite(cwd, () => Queue.offerUnsafe(crashReports, undefined)).pipe(
-      Scope.provide(sitesScope),
-    );
+    const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+    const site = yield* designSite(
+      cwd,
+      () => Queue.offerUnsafe(crashReports, undefined),
+      () =>
+        runPromise(
+          Effect.suspend(() => ensurePreview).pipe(
+            Effect.as(null),
+            Effect.catch((error) => Effect.succeed(error.message)),
+          ),
+        ),
+    ).pipe(Scope.provide(sitesScope));
     const updates = yield* PubSub.sliding<Published>(1);
     const initial = yield* scan(cwd, site);
     yield* Effect.sync(() => site.publish(initial));
@@ -559,7 +587,7 @@ const make = Effect.gen(function* () {
     // The app preview this site started, while it runs. Serialized so two opens start one.
     const previewLock = yield* Semaphore.make(1);
     const previewProcess = yield* Ref.make<Scope.Closeable | null>(null);
-    const ensurePreview = previewLock.withPermits(1)(
+    const ensurePreview: Effect.Effect<void, DesignStudioError> = previewLock.withPermits(1)(
       Effect.gen(function* () {
         const { preview } = yield* readConfig(cwd);
         if (preview === null || (yield* answers(preview.origin))) return;
@@ -572,6 +600,9 @@ const make = Effect.gen(function* () {
         const running = yield* Ref.get(previewProcess);
         if (running !== null) yield* Scope.close(running, Exit.void);
         yield* startPreview(cwd, preview.command, preview.origin, previewProcess);
+        // The running app knows its Tailwind 3 theme; the last scan had only the config's text.
+        stylingCache.delete(cwd);
+        yield* refresh;
       }),
     );
 
@@ -628,12 +659,14 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  /** Whether it wrote: not when the file exists and `overwrite` is off. */
   const writeFile = Effect.fn("DesignStudio.writeFile")(
     function* (cwd: string, relativePath: string, contents: string, overwrite: boolean) {
       const target = NodePath.join(cwd, relativePath);
-      if (!overwrite && (yield* fs.exists(target))) return;
+      if (!overwrite && (yield* fs.exists(target))) return false;
       yield* fs.makeDirectory(NodePath.dirname(target), { recursive: true });
       yield* fs.writeFileString(target, contents);
+      return true;
     },
     (effect, cwd, relativePath) =>
       effect.pipe(Effect.mapError(failure(cwd, `Could not write ${relativePath}.`))),
@@ -687,8 +720,8 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * MSW in the app: the package (installed with the project's package manager) and its service
-   * worker script in public/, copied from the installed package so their versions match.
+   * MSW in the app, installed with the project's package manager. studioSource serves its
+   * service worker script in dev, so nothing is written to public/ and shipped.
    */
   const ensureMsw = Effect.fn("DesignStudio.ensureMsw")(function* (cwd: string, app: string) {
     const packageJson = (yield* readText(cwd, posixJoin(app, "package.json"))) ?? "";
@@ -701,18 +734,39 @@ const make = Effect.gen(function* () {
       }
       yield* runSetupCommand(NodePath.join(cwd, app), ReactApp.addMswCommand([...lockfiles]));
     }
-    const workerScript = "msw/lib/mockServiceWorker.js";
-    const script =
-      (yield* readText(cwd, posixJoin(app, "node_modules", workerScript))) ??
-      (yield* readText(cwd, posixJoin("node_modules", workerScript)));
-    if (script === null) {
+    if ((yield* readInstalled(cwd, app, "msw/package.json")) === null) {
       return yield* new DesignStudioError({
         cwd,
         message: `msw is in ${posixJoin(app, "package.json")} but not installed. Install the app's dependencies, then set up Design Studio again.`,
       });
     }
-    const target = posixJoin(app, "public", "mockServiceWorker.js");
-    if ((yield* readText(cwd, target)) !== script) yield* writeFile(cwd, target, script, true);
+  });
+
+  type WriteFile = (
+    path: string,
+    contents: string,
+    overwrite: boolean,
+  ) => Effect.Effect<void, DesignStudioError>;
+
+  /** What init wrote in the app, in the project's own Prettier style when it has one. */
+  const formatWritten = Effect.fn("DesignStudio.formatWritten")(function* (
+    cwd: string,
+    app: string,
+    written: ReadonlyArray<string>,
+  ) {
+    const files = written
+      .map((path) => NodePath.posix.relative(app, path))
+      .filter((path) => !path.startsWith(".."));
+    const manifests = [
+      yield* readText(cwd, posixJoin(app, "package.json")),
+      yield* readText(cwd, "package.json"),
+    ];
+    const usesPrettier = manifests.some((text) => ReactApp.dependsOn(text ?? "", "prettier"));
+    if (files.length === 0 || !usesPrettier) return;
+    // Style only: setup works without it.
+    yield* runSetupCommand(NodePath.join(cwd, app), ReactApp.formatCommand(files)).pipe(
+      Effect.ignore,
+    );
   });
 
   /** Wraps the app's root in the dev-only `/prototype/*` gate, once. */
@@ -720,6 +774,7 @@ const make = Effect.gen(function* () {
     cwd: string,
     app: string,
     prototypes: string,
+    write: WriteFile,
   ) {
     const indexHtml = (yield* readText(cwd, posixJoin(app, "index.html"))) ?? "";
     const entryInApp = ReactApp.entryFromIndexHtml(indexHtml);
@@ -733,7 +788,7 @@ const make = Effect.gen(function* () {
         message: `Design Studio is set up, except one step: wrap the app's root element in <WithPrototypes> from "${posixJoin(prototypes, "index.tsx")}" in ${entry ?? "the app's entry file"}, e.g. <WithPrototypes><App /></WithPrototypes>. Then set up Design Studio again.`,
       });
     }
-    if (wired !== source) yield* writeFile(cwd, entry, wired, true);
+    if (wired !== source) yield* write(entry, wired, true);
   });
 
   /** Adds the dev-only source plugin to the app's Vite config, once. */
@@ -741,14 +796,18 @@ const make = Effect.gen(function* () {
     cwd: string,
     app: string,
     pluginPath: string,
+    write: WriteFile,
   ) {
     for (const file of ReactApp.viteConfigFiles) {
       const path = posixJoin(app, file);
       const source = yield* readText(cwd, path);
       if (source === null) continue;
+      // Where the config is checked as a Node ES module (create-vite), TypeScript wants the extension.
+      const nodeTsconfig = (yield* readText(cwd, posixJoin(app, "tsconfig.node.json"))) ?? "";
+      const withExtension = /"allowImportingTsExtensions"\s*:\s*true/.test(nodeTsconfig);
       const wired = ReactApp.wireViteConfig(
         source,
-        ReactApp.relativeImport(path, pluginPath.replace(/\.ts$/, "")),
+        ReactApp.relativeImport(path, withExtension ? pluginPath : pluginPath.replace(/\.ts$/, "")),
       );
       if (wired === null) {
         return yield* new DesignStudioError({
@@ -756,7 +815,7 @@ const make = Effect.gen(function* () {
           message: `Design Studio is set up, except one step: add studioSource() from "${pluginPath}" to the plugins in ${path}, e.g. plugins: [studioSource(), react()]. It tags elements with their source in dev so the design panel edits the right place. Then set up Design Studio again.`,
         });
       }
-      if (wired !== source) yield* writeFile(cwd, path, wired, true);
+      if (wired !== source) yield* write(path, wired, true);
       return;
     }
   });
@@ -769,6 +828,13 @@ const make = Effect.gen(function* () {
   ) {
     const app = config.app ?? (yield* findReactApp(cwd));
     if (app === null) return yield* notReactApp(cwd);
+    const written: Array<string> = [];
+    const write: WriteFile = (path, contents, overwrite) =>
+      writeFile(cwd, path, contents, overwrite).pipe(
+        Effect.map((wrote) => {
+          if (wrote) written.push(path);
+        }),
+      );
     const prototypes = config.roots[0] ?? posixJoin(app, DEFAULT_PROTOTYPES);
     if (!config.declared) {
       const designJson = ReactApp.designJsonText({
@@ -777,42 +843,39 @@ const make = Effect.gen(function* () {
         port: yield* freePort,
         theme: ReactApp.themeSetting(yield* readAppCss(cwd, app)),
       });
-      yield* writeFile(cwd, DESIGN_CONFIG_FILE, designJson, false);
-      yield* writeFile(cwd, "design/AGENTS.md", Templates.designAgentsMd(prototypes), false);
-      yield* writeFile(cwd, "design/CLAUDE.md", Templates.DESIGN_CLAUDE_MD, false);
+      yield* write(DESIGN_CONFIG_FILE, designJson, false);
     }
+    // Also in a clone of a set-up project: many repos ignore AGENTS.md, so it has no guide.
+    yield* write("design/AGENTS.md", Templates.designAgentsMd(prototypes), false);
+    yield* write("design/CLAUDE.md", Templates.DESIGN_CLAUDE_MD, false);
     yield* ensureMsw(cwd, app);
 
     const studioRootPath = posixJoin(prototypes, "StudioRoot.tsx");
-    const studioRoot = yield* readText(cwd, studioRootPath);
     const design = NodePath.posix.relative(prototypes, DESIGN_STUDIO_FOLDER);
-    if (studioRoot === null || studioRoot.startsWith(Templates.STUDIO_ROOT_MARKER)) {
-      yield* writeFile(cwd, studioRootPath, Templates.studioRootTsx(design), true);
-    }
     const pluginPath = posixJoin(prototypes, "studioSource.ts");
-    const plugin = yield* readText(cwd, pluginPath);
-    if (plugin === null || plugin.startsWith(Templates.STUDIO_SOURCE_MARKER)) {
-      yield* writeFile(cwd, pluginPath, Templates.studioSourceTs(design), true);
+    for (const [path, marker, next] of [
+      [studioRootPath, Templates.STUDIO_ROOT_MARKER, Templates.studioRootTsx(design)],
+      [pluginPath, Templates.STUDIO_SOURCE_MARKER, Templates.studioSourceTs(design)],
+    ] as const) {
+      const existing = yield* readText(cwd, path);
+      if (Templates.needsRefresh(existing, marker, next)) yield* write(path, next, true);
     }
-    yield* writeFile(cwd, posixJoin(prototypes, "index.tsx"), Templates.PROTOTYPE_INDEX_TSX, false);
-    yield* writeFile(cwd, ROLES_FILE, Templates.ROLES_TS, false);
+    yield* write(posixJoin(prototypes, "index.tsx"), Templates.PROTOTYPE_INDEX_TSX, false);
+    yield* write(ROLES_FILE, Templates.ROLES_TS, false);
 
     const hasJourneys = (yield* readJourneys(cwd, yield* readConfig(cwd), siteOrigin)).length > 0;
     if (!hasJourneys) {
       const example = posixJoin(prototypes, "example");
-      yield* writeFile(
-        cwd,
-        posixJoin(example, "journey.json"),
-        Templates.EXAMPLE_JOURNEY_JSON,
-        false,
-      );
-      yield* writeFile(cwd, posixJoin(example, "tasks.tsx"), Templates.EXAMPLE_TASKS_TSX, false);
-      yield* writeFile(cwd, posixJoin(example, "task.tsx"), Templates.EXAMPLE_TASK_TSX, false);
-      yield* writeFile(cwd, `${MOCKS}/example/tasks.ts`, Templates.EXAMPLE_TASKS_MOCKS_TS, false);
-      yield* writeFile(cwd, `${MOCKS}/example/task.ts`, Templates.EXAMPLE_TASK_MOCKS_TS, false);
+      yield* write(posixJoin(example, "journey.json"), Templates.EXAMPLE_JOURNEY_JSON, false);
+      yield* write(posixJoin(example, "tasks.tsx"), Templates.EXAMPLE_TASKS_TSX, false);
+      yield* write(posixJoin(example, "task.tsx"), Templates.EXAMPLE_TASK_TSX, false);
+      yield* write(`${MOCKS}/example/tasks.ts`, Templates.EXAMPLE_TASKS_MOCKS_TS, false);
+      yield* write(`${MOCKS}/example/task.ts`, Templates.EXAMPLE_TASK_MOCKS_TS, false);
     }
-    yield* wireApp(cwd, app, prototypes);
-    yield* wireVite(cwd, app, pluginPath);
+    yield* wireApp(cwd, app, prototypes, write).pipe(
+      Effect.andThen(wireVite(cwd, app, pluginPath, write)),
+      Effect.ensuring(Effect.suspend(() => formatWritten(cwd, app, written))),
+    );
   });
 
   const init: DesignStudio["Service"]["init"] = Effect.fn("DesignStudio.init")(function* (input) {
@@ -834,7 +897,9 @@ const make = Effect.gen(function* () {
     function* (input) {
       yield* guard(input.cwd);
       const own = yield* readText(input.cwd, "design/AGENTS.md");
-      return own ?? Templates.designAgentsMd(DEFAULT_PROTOTYPES);
+      if (own !== null) return own;
+      const { roots } = yield* readConfig(input.cwd);
+      return Templates.designAgentsMd(roots[0] ?? DEFAULT_PROTOTYPES);
     },
   );
 
@@ -969,6 +1034,10 @@ const make = Effect.gen(function* () {
         }
       }
       for (const file of cache.keys()) if (!seen.has(file)) cache.delete(file);
+      if (config.preview !== null) {
+        // The app's own Tailwind 3 theme comes from its dev server; without it, see readStyling.
+        yield* (yield* siteFor(cwd)).ensurePreview.pipe(Effect.ignore);
+      }
       const styling = yield* readStyling(cwd, config);
       return {
         styling: styling.styling,

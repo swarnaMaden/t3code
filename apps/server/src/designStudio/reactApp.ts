@@ -15,6 +15,8 @@ interface PackageJson {
   readonly devDependencies?: Record<string, string>;
 }
 
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
 const parsePackageJson = (text: string): PackageJson | null => {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -57,7 +59,10 @@ export const wireEntry = (source: string, importPath: string): string | null => 
   const wrapped = `<WithPrototypes><${name} /></WithPrototypes>`;
   const body =
     source.slice(0, element.index) + wrapped + source.slice(element.index + element[0].length);
-  return `import { WithPrototypes } from "${importPath}";\n${body}`;
+  // After the other imports, where import-order lint rules expect a relative one.
+  const last = [...body.matchAll(/^import\b[^;"'(]*["'][^"']+["'];?[^\n]*\n/gm)].at(-1);
+  const at = last === undefined ? 0 : last.index + last[0].length;
+  return `${body.slice(0, at)}import { WithPrototypes } from "${importPath}";\n${body.slice(at)}`;
 };
 
 /**
@@ -98,6 +103,10 @@ export const addMswCommand = (lockfiles: ReadonlyArray<string>): string => {
   return "npm install -D msw@^2";
 };
 
+/** Formats files (relative to the app) with the app's own Prettier. */
+export const formatCommand = (files: ReadonlyArray<string>): string =>
+  `npx --no-install prettier --ignore-unknown --write ${files.map(shellQuote).join(" ")}`;
+
 export const LOCKFILES = [
   "pnpm-lock.yaml",
   "yarn.lock",
@@ -109,8 +118,6 @@ export const LOCKFILES = [
 /** How StudioRoot applies `?theme=`: an attribute the app's CSS reads, or `class` (`.dark`). */
 export const themeSetting = (css: string): string =>
   /\[data-theme[\]=~|^$*\s]/.test(css) ? "data-theme" : "class";
-
-const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /**
  * design.json for an app `design init` set up: its journeys, and a Vite dev server on a port of

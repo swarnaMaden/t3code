@@ -12,6 +12,8 @@ import { designSite } from "./designSite.ts";
 
 const makeProject = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-design-site-"));
 
+const neverStarts = () => Promise.resolve("The app did not start.");
+
 /** A stand-in dev server that echoes the path it was asked for. */
 const appServer = Effect.acquireRelease(
   Effect.promise(
@@ -29,13 +31,26 @@ const appServer = Effect.acquireRelease(
 it.effect("serves the board and its state, and forwards every other path to the app", () =>
   Effect.gen(function* () {
     const cwd = makeProject();
-    const site = yield* designSite(cwd, () => undefined);
+    const site = yield* designSite(cwd, () => undefined, neverStarts);
     const origin = site.origin.replace("localhost", "127.0.0.1");
     const get = (path: string) => Effect.promise(() => fetch(`${origin}${path}`));
 
     const board = yield* get("/__studio/board");
     expect(board.headers.get("content-type")).toContain("text/html");
     expect((yield* get("/prototype/a/start")).status).toBe(404);
+
+    // A page opened while the app is down says why it did not start.
+    site.setApp({ origin: "http://127.0.0.1:1", sources: [] }, null, {
+      styling: "inline",
+      tokens: [],
+    });
+    const down = yield* Effect.promise(() =>
+      fetch(`${origin}/prototype/a/start`, { headers: { accept: "text/html" } }),
+    );
+    expect([down.status, yield* Effect.promise(() => down.text())]).toEqual([
+      502,
+      "The app did not start.",
+    ]);
 
     const app = yield* appServer;
     const address = app.address();
@@ -85,7 +100,7 @@ it.effect("serves the board and its state, and forwards every other path to the 
 it.effect("keeps the newest crash report per screen, from its own pages only", () =>
   Effect.gen(function* () {
     let changes = 0;
-    const site = yield* designSite(makeProject(), () => changes++);
+    const site = yield* designSite(makeProject(), () => changes++, neverStarts);
     const origin = site.origin.replace("localhost", "127.0.0.1");
     const report = (body: object, from = origin) =>
       Effect.promise(() =>

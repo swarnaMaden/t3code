@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import { entryFromIndexHtml, relativeImport, viteBase, wireEntry } from "./reactApp.ts";
+import { needsRefresh, STUDIO_ROOT_MARKER, studioRootTsx } from "./templates.ts";
 
 describe("entryFromIndexHtml", () => {
   it("finds the app's module script", () => {
@@ -45,5 +46,17 @@ describe("viteBase", () => {
     expect(viteBase(`base: "./"`)).toBe("/");
     expect(viteBase(`base: process.env.BASE_PATH`)).toBe("/");
     expect(viteBase(`plugins: [react()]`)).toBe("/");
+  });
+});
+
+describe("needsRefresh", () => {
+  it("replaces our file from another version, and keeps one the project formatted, changed or owns", () => {
+    const next = studioRootTsx("../../design");
+    const refresh = (existing: string | null) => needsRefresh(existing, STUDIO_ROOT_MARKER, next);
+    expect(refresh(null)).toBe(true);
+    expect(refresh(studioRootTsx("../../../design"))).toBe(true);
+    expect(refresh(`${STUDIO_ROOT_MARKER}\n//\n// written before versions`)).toBe(true);
+    expect(refresh(next.replaceAll('"', "'"))).toBe(false);
+    expect(refresh("export default function MyRoot() {}")).toBe(false);
   });
 });

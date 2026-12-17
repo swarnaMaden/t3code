@@ -1,10 +1,27 @@
 /**
  * Files `design init` writes into a React project, and the pages the studio's site serves from
- * memory. StudioRoot is ours and is refreshed on every init while its first line is ours; the
- * rest is written only when missing, so a team can edit it.
+ * memory. StudioRoot and studioSource are ours: init refreshes them when their template changes,
+ * while their first line is ours. The rest is written only when missing, so a team can edit it.
  */
+// oxlint-disable effecttsgo/node-builtin-import -- a template's version is a plain content hash.
+import * as NodeCrypto from "node:crypto";
 
-/** First line of StudioRoot.tsx. Init refreshes the file only while it starts with this line. */
+/**
+ * A generated file with its template's version on the second line, so init can tell a file that
+ * needs a refresh from one the project's formatter, linter or team changed. Kept out of the
+ * app's ESLint, whose rules we can't know.
+ */
+const generated = (marker: string, body: string) => {
+  const version = NodeCrypto.createHash("sha256").update(body).digest("hex").slice(0, 12);
+  return `${marker}\n// version: ${version}\n/* eslint-disable */\n${body}`;
+};
+
+/** Init writes a generated file when it is missing, or is ours and from another template version. */
+export const needsRefresh = (existing: string | null, marker: string, next: string) =>
+  existing === null ||
+  (existing.startsWith(marker) && existing.split(/\r?\n/)[1] !== next.split("\n")[1]);
+
+/** First line of StudioRoot.tsx; a team deletes it to own the file. */
 export const STUDIO_ROOT_MARKER =
   '// studio-root: written by T3 Code\'s Design Studio. "design init" refreshes it; delete this line to keep your edits.';
 
@@ -12,17 +29,20 @@ export const STUDIO_ROOT_MARKER =
  * The repo's StudioRoot, at `<app>/src/prototype/StudioRoot.tsx`: loaded in dev for
  * `/prototype/<journey>/<screen>` paths only. `design` is the path from that folder to `design/`.
  */
-export const studioRootTsx = (design: string) => String.raw`${STUDIO_ROOT_MARKER}
-//
+export const studioRootTsx = (design: string) =>
+  generated(
+    STUDIO_ROOT_MARKER,
+    String.raw`//
 // Contract (stable): renders src/prototype/<journey>/<screen>.tsx for /prototype/<journey>/<screen>.
 //   ?variant=<name>  renders <screen>--<name>.tsx instead, a variant of the screen
 //   ?state=<name>  starts MSW with that export of design/mocks/<journey>/<screen>.ts ("ready" when missing)
-//   ?as=<role>     adds that export of design/mocks/roles.ts (the mocked user)
+//   ?as=<role>     adds that export of design/mocks/roles.ts (the mocked user; the first when missing)
 //   ?theme=light|dark  applies the theme the way design/design.json "theme" says ("class" or an attribute)
+// API calls no mock answers fail with 501 instead of reaching a real API.
 // Crashes (Vite errors, render errors) are reported to Design Studio, which offers "Fix with agent".
 import { Component, Suspense, lazy, useEffect, useState } from "react";
 import type { ComponentType, ErrorInfo, ReactNode } from "react";
-import type { RequestHandler } from "msw";
+import { HttpResponse, http, passthrough, type RequestHandler } from "msw";
 import { setupWorker } from "msw/browser";
 
 type Module = Record<string, unknown>;
@@ -52,15 +72,25 @@ function report(crash: Crash | null) {
 }
 report(null);
 
-// Screens link with base-free hrefs ("/prototype/<journey>/<id>"); under a base, follow them there.
-if (BASE !== "/") {
-  document.addEventListener("click", (event) => {
+// Screens link with plain, base-free hrefs ("/prototype/<journey>/<id>"): before the browser
+// follows one, put it under the app's base and keep the role and theme.
+document.addEventListener(
+  "click",
+  (event) => {
     const link = event.target instanceof Element ? event.target.closest("a") : null;
-    if (!link || link.origin !== location.origin || !link.pathname.startsWith("/prototype/")) return;
-    event.preventDefault();
-    location.assign(BASE + link.pathname.slice(1) + link.search + link.hash);
-  });
-}
+    if (!link || link.origin !== location.origin) return;
+    if (BASE !== "/" && link.pathname.startsWith("/prototype/")) link.pathname = BASE + link.pathname.slice(1);
+    if (!link.pathname.startsWith(BASE + "prototype/")) return;
+    for (const name of ["as", "theme"]) {
+      const value = params.get(name);
+      const search = new URLSearchParams(link.search);
+      if (value === null || search.has(name)) continue;
+      search.set(name, value);
+      link.search = search.toString();
+    }
+  },
+  true,
+);
 
 function applyTheme() {
   const theme = params.get("theme");
@@ -78,6 +108,29 @@ function handlers(module: Module, name: string | null): Array<RequestHandler> {
   const value = name === null ? undefined : module[name];
   return Array.isArray(value) ? value : [];
 }
+
+/** The roles file's first export (named by studioSource; a module lists its exports A to Z). */
+function defaultRole(people: Module): string | null {
+  const first = people.__t3DefaultRole;
+  return typeof first === "string" ? first : (Object.keys(people)[0] ?? null);
+}
+
+/**
+ * Runs after every mock. A write, or a read that looks like an API call (it sends a token or
+ * asks for JSON), would reach a real API with the developer's session, so it fails instead.
+ * Anything else (modules, images, fonts, static files) goes to the network.
+ */
+const unmocked = http.all("*", ({ request }) => {
+  const url = new URL(request.url);
+  const read = request.method === "GET" || request.method === "HEAD";
+  const asksForData = request.headers.has("authorization") || /json/.test(request.headers.get("accept") ?? "");
+  // This page's own files and the studio's endpoints.
+  const own = url.origin === location.origin && (url.pathname.startsWith("/__studio/") || (read && /\.\w+$/.test(url.pathname)));
+  if (own || (read && !asksForData)) return passthrough();
+  const message = "No mock for " + request.method + " " + request.url + ". Add a handler to design/mocks/" + journey + "/" + screen + ".ts or design/mocks/roles.ts.";
+  console.warn("[Design Studio] " + message);
+  return HttpResponse.json({ message }, { status: 501 });
+});
 
 /**
  * A page that loaded while another one (a board card) was installing the worker is not
@@ -102,14 +155,16 @@ async function controlledByWorker() {
 const mocksReady = (async () => {
   const scenarios = (await mocks["${design}/mocks/" + journey + "/" + screen + ".ts"]?.()) ?? {};
   const people = (await roles["${design}/mocks/roles.ts"]?.()) ?? {};
-  const worker = setupWorker();
+  const worker = setupWorker(unmocked);
   await worker.start({
     onUnhandledRequest: "bypass",
     quiet: true,
     serviceWorker: { url: BASE + "mockServiceWorker.js" },
   });
   await controlledByWorker();
-  worker.use(...handlers(scenarios, params.get("state") ?? "ready"), ...handlers(people, params.get("as")));
+  const as = params.get("as");
+  const role = as !== null && as in people ? as : defaultRole(people);
+  worker.use(...handlers(scenarios, params.get("state") ?? "ready"), ...handlers(people, role));
 })();
 
 /** The first app file in an error's stack or message, e.g. "/src/prototype/example/tasks.tsx". */
@@ -144,6 +199,19 @@ class Boundary extends Component<{ children: ReactNode }, { error: Error | null 
   }
 }
 
+// A crashed screen reloads once Vite applies the fix; the Vite overlay is reported as it shows.
+// Outside React: Vite drops these listeners itself, and Vite 4 has no hot.off.
+if (import.meta.hot) {
+  let crashed = false;
+  import.meta.hot.on("vite:error", ({ err }: { err: { message: string; id?: string } }) => {
+    crashed = true;
+    report({ source: "vite", message: err.message, file: err.id ?? null });
+  });
+  import.meta.hot.on("vite:afterUpdate", () => {
+    if (crashed || document.querySelector("[data-studio-crashed]")) location.reload();
+  });
+}
+
 export default function StudioRoot() {
   const [started, setStarted] = useState<boolean | Error>(false);
 
@@ -152,26 +220,6 @@ export default function StudioRoot() {
       () => setStarted(true),
       (error: unknown) => setStarted(error instanceof Error ? error : new Error(String(error))),
     );
-  }, []);
-
-  // A crashed screen reloads once Vite applies the fix; the Vite overlay is reported as it shows.
-  useEffect(() => {
-    const hot = import.meta.hot;
-    if (!hot) return;
-    let crashed = false;
-    const onError = (payload: { err: { message: string; id?: string } }) => {
-      crashed = true;
-      report({ source: "vite", message: payload.err.message, file: payload.err.id ?? null });
-    };
-    const onUpdate = () => {
-      if (crashed || document.querySelector("[data-studio-crashed]")) location.reload();
-    };
-    hot.on("vite:error", onError);
-    hot.on("vite:afterUpdate", onUpdate);
-    return () => {
-      hot.off("vite:error", onError);
-      hot.off("vite:afterUpdate", onUpdate);
-    };
   }, []);
 
   if (Screen === null) {
@@ -190,16 +238,19 @@ export default function StudioRoot() {
   );
 }
 
-function Throw(props: { error: Error }): ReactNode {
+// Returns null, not ReactNode: TypeScript before 5.1 takes only elements and null from a component.
+function Throw(props: { error: Error }): null {
   throw props.error;
 }
-`;
+`,
+  );
 
 /**
  * `<app>/src/prototype/index.tsx`: the dev-only gate the app's entry wraps its root in. In a
- * build, `import.meta.env.DEV` is false and the StudioRoot import is dropped.
+ * build, `import.meta.env.DEV` is false, and studioSource swaps StudioRoot for an empty module.
  */
 export const PROTOTYPE_INDEX_TSX = String.raw`// Design Studio prototypes: dev-only /prototype/* screens. Written by "design init"; yours to keep.
+/* eslint-disable */
 import { Suspense, lazy } from "react";
 import type { ReactNode } from "react";
 
@@ -208,7 +259,7 @@ const StudioRoot = import.meta.env.DEV ? lazy(() => import("./StudioRoot")) : nu
 /** In dev, /prototype/* paths show Design Studio screens; every other path shows the app. */
 export function WithPrototypes(props: { children: ReactNode }) {
   const prototype = import.meta.env.BASE_URL + "prototype/";
-  if (StudioRoot === null || !location.pathname.startsWith(prototype)) return props.children;
+  if (StudioRoot === null || !window.location.pathname.startsWith(prototype)) return <>{props.children}</>;
   return (
     <Suspense fallback={null}>
       <StudioRoot />
@@ -217,24 +268,36 @@ export function WithPrototypes(props: { children: ReactNode }) {
 }
 `;
 
-/** First line of studioSource.ts. Init refreshes the file only while it starts with this line. */
+/** First line of studioSource.ts; a team deletes it to own the file. */
 export const STUDIO_SOURCE_MARKER =
   '// studio-source: written by T3 Code\'s Design Studio. "design init" refreshes it; delete this line to keep your edits.';
 
+/** Where studioSource serves the app's resolved Tailwind 3 theme on its dev server. */
+export const TAILWIND_THEME_PATH = "/__t3-studio/tailwind-theme.json";
+
 /**
- * `<app>/src/prototype/studioSource.ts`, a Vite plugin the app's config adds. In dev only, it
- * swaps React's JSX dev runtime for one that tags elements with where they are written, which
- * every React version and JSX transform passes to it. Builds and tests never load it.
+ * `<app>/src/prototype/studioSource.ts`, a Vite plugin the app's config adds. It answers what only
+ * the app can: where JSX is written, its resolved Tailwind 3 theme, its copy of MSW's worker.
  */
-export const studioSourceTs = (design: string) => String.raw`${STUDIO_SOURCE_MARKER}
-//
-// Dev server only (not builds, not tests): each DOM element written in the app gets
-// data-t3-src="<file>:<line>:<column>", and each component element (<Button>) records where it is
-// used, so Design Studio's design panel changes the exact place an element is written. It also
-// lets the dev server read design/ (mocks, design.json) when that folder is outside the app.
+export const studioSourceTs = (design: string) =>
+  generated(
+    STUDIO_SOURCE_MARKER,
+    String.raw`//
+// In dev (not tests): each DOM element written in the app gets data-t3-src="<file>:<line>:<column>",
+// and each component element (<Button>) records where it is used, so Design Studio's design panel
+// changes the exact place an element is written. It also lets the dev server read design/ (mocks,
+// design.json) when that folder is outside the app, and serves MSW's worker and the app's
+// Tailwind 3 theme. In a build: StudioRoot is an empty module, so no prototype code is bundled.
+// @ts-ignore -- the app may not have @types/node
+import { existsSync, readFileSync } from "node:fs";
+// @ts-ignore -- the app may not have @types/node
+import { createRequire } from "node:module";
 import { searchForWorkspaceRoot, type Plugin } from "vite";
 
-const DESIGN = decodeURIComponent(new URL("${design}/", import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+const here = (path: string) =>
+  decodeURIComponent(new URL(path, import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+const DESIGN = here("${design}/");
+const STUDIO_ROOT = here("./StudioRoot.tsx");
 
 const RUNTIME = "\0t3-studio-jsx-dev-runtime";
 
@@ -253,12 +316,38 @@ const RUNTIME_CODE = [
   "}",
 ].join("\n");
 
+/** The app's Tailwind 3 theme with presets, plugins and extend applied, as JSON. */
+function tailwindTheme(root: string): string {
+  const load = createRequire(root + "/package.json");
+  const file = ["ts", "js", "cjs", "mjs"].map((ext) => root + "/tailwind.config." + ext).find((path) => existsSync(path));
+  if (!file) throw new Error("No Tailwind config.");
+  // Read again what the app's own config and presets say now; require keeps the first copy.
+  for (const path of Object.keys(load.cache)) {
+    if (path.startsWith(root + "/") && !path.includes("/node_modules/")) delete load.cache[path];
+  }
+  let config;
+  try {
+    config = load("tailwindcss/loadConfig")(file);
+  } catch {
+    // Tailwind before 3.3 has no loadConfig and reads its config with require.
+    config = load(file);
+  }
+  const { colors, spacing, borderRadius, fontSize, fontWeight, lineHeight, opacity, borderWidth, boxShadow } =
+    load("tailwindcss/resolveConfig")(config.default ?? config).theme;
+  return JSON.stringify(
+    { colors, spacing, borderRadius, fontSize, fontWeight, lineHeight, opacity, borderWidth, boxShadow },
+    (_key, value) => (typeof value === "function" ? value({ opacityValue: "1" }) : value),
+  );
+}
+
 export function studioSource(): Plugin {
   let root = ".";
+  let base = "/";
+  let build = false;
   return {
     name: "t3-studio-source",
     enforce: "pre",
-    apply: (_config, env) => env.command === "serve" && env.mode !== "test",
+    apply: (_config, env) => env.command === "build" || env.mode !== "test",
     // Setting fs.allow drops Vite's own workspace root, so it is kept beside design/.
     config: (config) => ({
       server: {
@@ -271,21 +360,55 @@ export function studioSource(): Plugin {
     }),
     configResolved(resolved) {
       root = resolved.root;
+      base = resolved.base;
+      build = resolved.command === "build";
+    },
+    configureServer(server) {
+      const files: Record<string, [type: string, read: () => string]> = {
+        "${TAILWIND_THEME_PATH}": ["application/json", () => tailwindTheme(root)],
+        [base + "mockServiceWorker.js"]: [
+          "text/javascript",
+          () => readFileSync(createRequire(root + "/package.json").resolve("msw/mockServiceWorker.js"), "utf8"),
+        ],
+      };
+      server.middlewares.use((request, response, next) => {
+        const file = files[(request.url ?? "").split("?")[0] ?? ""];
+        if (!file) return next();
+        try {
+          const body = file[1]();
+          response.setHeader("content-type", file[0]);
+          response.setHeader("cache-control", "no-store");
+          response.end(body);
+        } catch {
+          next();
+        }
+      });
     },
     resolveId(id, importer) {
+      if (build) return null;
       // design/ may sit outside the app, above its node_modules: resolve its packages from the app.
       if (importer?.startsWith(DESIGN) && /^[\w@]/.test(id)) {
         return this.resolve(id, root + "/index.html", { skipSelf: true });
       }
-      if (id !== "react/jsx-dev-runtime" || !importer || importer === RUNTIME) return null;
+      // Not for virtual importers ("\0…"): this runtime, and the proxy older versions of
+      // @vitejs/plugin-react put in front of React's, which would import each other in a circle.
+      if (id !== "react/jsx-dev-runtime" || !importer || importer.startsWith("\0")) return null;
       return importer.includes("/node_modules/") ? null : RUNTIME;
     },
     load(id) {
+      if (build) return id === STUDIO_ROOT ? "export default () => null;" : null;
       return id === RUNTIME ? RUNTIME_CODE : null;
+    },
+    // A module lists its exports A to Z, so StudioRoot can't see which role is written first.
+    transform(code, id) {
+      if (build || id.split("?")[0] !== DESIGN + "mocks/roles.ts") return null;
+      const first = /^\s*export\s+(?:const|let|var|(?:async\s+)?function)\s+([A-Za-z_$][\w$]*)/m.exec(code)?.[1];
+      return first ? { code: code + "\nexport const __t3DefaultRole = " + JSON.stringify(first) + ";\n", map: null } : null;
     },
   };
 }
-`;
+`,
+  );
 
 /** Read by agents working on prototypes. Short on purpose: it is loaded into context. */
 export const designAgentsMd = (prototypes: string) => `# Design prototypes
@@ -302,11 +425,17 @@ product, move its component into a real route and its mocks into the app's tests
 - \`${prototypes}/<journey>/<id>--<variant>.tsx\`: a variant of the screen, opened with
   \`?variant=<variant>\`. Same route and mocks.
 - \`design/mocks/<journey>/<id>.ts\`: the screen's states. Each named export is a state, a list of
-  MSW handlers: \`export const ready = [http.get("/api/tasks", () => HttpResponse.json(tasks))]\`.
+  MSW handlers: \`export const ready = [http.get("*/api/tasks", () => HttpResponse.json(tasks))]\`.
+  \`*/\` matches the API on any origin. Mock every call the screen makes: one without a mock fails
+  with 501 and is named in the browser console; it never reaches a real API.
   Use \`ready\`, \`empty\`, \`error\` and \`loading\` (\`await delay("infinite")\`) where they fit.
   \`ready\` is the default; the studio lists the exports in source order.
 - \`design/mocks/roles.ts\`: mocked users, one named export per role, each a list of handlers for
-  the app's auth or user endpoint. The first is the default.
+  the app's auth or user endpoint. The first is the default. Replace the example's
+  \`*/api/me\` with the endpoints this app really reads its user and permissions from.
+- \`design/design.json\` \`"components"\`: where \`design_components\` looks. Without it, the app's
+  \`src/components\`. If the app's screens import their UI from a package, list it, with the folder
+  when both apply: \`["@acme/ui", "src/components"]\`.
 - \`${prototypes}/StudioRoot.tsx\`, \`index.tsx\` and \`studioSource.ts\` run the screens. Don't edit them.
 
 ## Every screen
@@ -318,7 +447,8 @@ product, move its component into a real route and its mocks into the app's tests
 - Fetch real API paths with the app's own data code; never hard-code data in the screen. A state
   changes what the mocks return, not what the screen renders.
 - A screen renders outside the app's root component, so wrap it in any provider it needs.
-- Link screens with plain links: \`<a href="/prototype/<journey>/<id>">\`.
+- Link screens with plain links: \`<a href="/prototype/<journey>/<id>">\`. The role and theme carry
+  over; add \`?state=\` to open a state.
 - Add the screen to \`journey.json\` and give it a mocks file, then check every state.
 
 ## Variants
@@ -370,8 +500,8 @@ export default function Tasks() {
   }, []);
 
   return (
-    <main style={{ maxWidth: 480, margin: "48px auto", padding: "0 16px", fontFamily: "system-ui" }}>
-      <p>{me ? "Signed in as " + me.name + " (" + me.role + ")" : "Signed out"}</p>
+    <main style={{ maxWidth: "30rem", margin: "3rem auto", padding: "0 1rem", fontFamily: "system-ui" }}>
+      {me ? <p>Signed in as {me.name} ({me.role})</p> : <p>Signed out</p>}
       <h1>Tasks</h1>
       {tasks === null ? <p>Loading tasks…</p> : null}
       {tasks === "failed" ? <p role="alert">Could not load tasks. Try again.</p> : null}
@@ -404,7 +534,7 @@ export default function TaskDetail() {
   }, []);
 
   return (
-    <main style={{ maxWidth: 480, margin: "48px auto", padding: "0 16px", fontFamily: "system-ui" }}>
+    <main style={{ maxWidth: "30rem", margin: "3rem auto", padding: "0 1rem", fontFamily: "system-ui" }}>
       <a href="/prototype/example/tasks">Back to tasks</a>
       <h1>{task ? task.title : "Task"}</h1>
       {task ? <p>{task.owner} · {task.done ? "Done" : "Open"}</p> : null}
@@ -420,16 +550,16 @@ const tasks = [
   { id: "2", title: "Ship the empty state", owner: "Bibek Shrestha", done: true },
 ];
 
-export const ready = [http.get("/api/tasks", () => HttpResponse.json(tasks))];
+export const ready = [http.get("*/api/tasks", () => HttpResponse.json(tasks))];
 
-export const empty = [http.get("/api/tasks", () => HttpResponse.json([]))];
+export const empty = [http.get("*/api/tasks", () => HttpResponse.json([]))];
 
 export const error = [
-  http.get("/api/tasks", () => HttpResponse.json({ message: "Server error" }, { status: 500 })),
+  http.get("*/api/tasks", () => HttpResponse.json({ message: "Server error" }, { status: 500 })),
 ];
 
 export const loading = [
-  http.get("/api/tasks", async () => {
+  http.get("*/api/tasks", async () => {
     await delay("infinite");
     return HttpResponse.json([]);
   }),
@@ -439,7 +569,7 @@ export const loading = [
 export const EXAMPLE_TASK_MOCKS_TS = String.raw`import { HttpResponse, http } from "msw";
 
 export const ready = [
-  http.get("/api/tasks/:id", () =>
+  http.get("*/api/tasks/:id", () =>
     HttpResponse.json({ id: "1", title: "Review onboarding copy", owner: "Palistha Shrestha", done: false }),
   ),
 ];
@@ -448,17 +578,17 @@ export const ready = [
 export const ROLES_TS = String.raw`import { HttpResponse, http } from "msw";
 
 // Mocked users: ?as=<export> picks one, and the first is the default. Point these handlers at
-// the endpoint the app reads its user from.
+// the endpoints the app reads its user and permissions from; "*/" matches any origin.
 
 export const member = [
-  http.get("/api/me", () => HttpResponse.json({ name: "Bijen Shrestha", role: "member" })),
+  http.get("*/api/me", () => HttpResponse.json({ name: "Bijen Shrestha", role: "member" })),
 ];
 
 export const admin = [
-  http.get("/api/me", () => HttpResponse.json({ name: "Swarna Jang Maden", role: "admin" })),
+  http.get("*/api/me", () => HttpResponse.json({ name: "Swarna Jang Maden", role: "admin" })),
 ];
 
-export const signedOut = [http.get("/api/me", () => new HttpResponse(null, { status: 401 }))];
+export const signedOut = [http.get("*/api/me", () => new HttpResponse(null, { status: 401 }))];
 `;
 
 /**

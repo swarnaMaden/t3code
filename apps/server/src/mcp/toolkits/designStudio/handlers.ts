@@ -2,6 +2,7 @@ import { type DesignSystemToken, OrchestratorMcpFailure } from "@t3tools/contrac
 import * as Effect from "effect/Effect";
 
 import * as DesignStudio from "../../../designStudio/DesignStudio.ts";
+import { paletteHues } from "../../../designStudio/tailwindTheme.ts";
 import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -22,17 +23,14 @@ const callerCwd = Effect.gen(function* () {
 
 /**
  * Token names by scale, short enough for an agent's context: Tailwind's palette (`red-500`) is
- * named once per hue, after the app's own colors.
+ * named once per hue, after the app's own colors. A hue with its own steps (`grey-80`) is
+ * listed in full, so an agent never guesses a step that does not exist.
  */
 const summarizeTokens = (tokens: ReadonlyArray<DesignSystemToken>): Record<string, string> => {
   const byScale = new Map<string, Array<string>>();
-  const hues = new Set<string>();
+  const hues = paletteHues(tokens);
   for (const token of tokens) {
-    const palette = token.scale === "color" ? /^([a-z]+)-(\d{2,3})$/.exec(token.name) : null;
-    if (palette) {
-      hues.add(palette[1]!);
-      continue;
-    }
+    if (token.scale === "color" && hues.has(token.name.replace(/-\d+$/, ""))) continue;
     const names = byScale.get(token.scale) ?? [];
     names.push(token.name);
     byScale.set(token.scale, names);

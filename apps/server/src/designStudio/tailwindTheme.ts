@@ -2,9 +2,8 @@ import type { DesignSystemToken } from "@t3tools/contracts";
 
 /**
  * The design-system values of a Tailwind app, as class names: `4` (spacing), `primary`, `lg`.
- * Tailwind 4 keeps its theme in CSS (`@theme { --color-primary: … }`), read from the app's CSS
- * and Tailwind's own `theme.css`. Tailwind 3 keeps it in a JS config, which is never run: its
- * default scales are built in, and colors are read as shadcn writes them (`hsl(var(--primary))`).
+ * Tailwind 4's are read from CSS (`@theme`). Tailwind 3's config is code, so it is never run here:
+ * the app's dev server sends its theme, and the config's text is the fallback while that is down.
  */
 
 /** `--name: value` declarations inside `@theme` blocks; `--color-*: initial` clears a namespace. */
@@ -184,6 +183,71 @@ export function tailwind3Tokens(configText: string): Array<DesignSystemToken> {
     ...LEADING.map(([name, value]) => token("leading", name, value)),
     ...shared(),
   ];
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Theme keys of Tailwind 3, by the scale their values belong to. */
+const V3_THEME_SCALES = {
+  spacing: "spacing",
+  colors: "color",
+  borderRadius: "radius",
+  fontSize: "text",
+  fontWeight: "weight",
+  lineHeight: "leading",
+  opacity: "opacity",
+  borderWidth: "border",
+  boxShadow: "shadow",
+} as const;
+
+/** Token values longer than this do not fit the contract, e.g. a color with a long fallback. */
+const MAX_VALUE = 200;
+
+/**
+ * Tokens of a resolved Tailwind 3 theme, as the app's dev server sends it: nested colors as
+ * class names (`tertiary-blue-60`), the app's own before Tailwind's palette. Null when it is not
+ * a theme, e.g. an app whose Vite plugin does not send one.
+ */
+export function tailwind3ThemeTokens(theme: unknown): Array<DesignSystemToken> | null {
+  if (!isRecord(theme) || !isRecord(theme.spacing) || !isRecord(theme.colors)) return null;
+  const tokens: Array<DesignSystemToken> = [];
+  for (const [key, scale] of Object.entries(V3_THEME_SCALES)) {
+    const visit = (values: Record<string, unknown>, path: ReadonlyArray<string>) => {
+      for (const [name, entry] of Object.entries(values)) {
+        // `text-lg` is `[size, { lineHeight }]`.
+        const value = Array.isArray(entry) ? entry[0] : entry;
+        const at = name === "DEFAULT" && path.length > 0 ? path : [...path, name];
+        if (isRecord(value)) visit(value, at);
+        else if (typeof value === "string" || typeof value === "number") {
+          const text = String(value).replace("<alpha-value>", "1");
+          if (text.length <= MAX_VALUE && text !== "inherit" && text !== "currentColor") {
+            tokens.push(token(scale, at.join("-"), text));
+          }
+        }
+      }
+    };
+    const values = theme[key];
+    if (isRecord(values)) visit(values, []);
+  }
+  const palette = paletteHues(tokens);
+  const isPalette = (entry: DesignSystemToken) =>
+    entry.scale === "color" && palette.has(entry.name.replace(/-\d+$/, ""));
+  return [...tokens.filter((entry) => !isPalette(entry)), ...tokens.filter(isPalette)];
+}
+
+/** Hues with all of Tailwind's palette steps (`red-50` … `red-900`), which can be named as one. */
+export function paletteHues(tokens: ReadonlyArray<DesignSystemToken>): ReadonlySet<string> {
+  const steps = new Map<string, Set<string>>();
+  for (const { scale, name } of tokens) {
+    const match = scale === "color" ? /^([a-z]+)-(\d+)$/.exec(name) : null;
+    if (!match) continue;
+    steps.set(match[1]!, (steps.get(match[1]!) ?? new Set()).add(match[2]!));
+  }
+  const all = ["50", "100", "200", "300", "400", "500", "600", "700", "800", "900"];
+  return new Set(
+    [...steps].flatMap(([hue, found]) => (all.every((step) => found.has(step)) ? [hue] : [])),
+  );
 }
 
 /** The major version of the Tailwind the app has installed or depends on, or null. */

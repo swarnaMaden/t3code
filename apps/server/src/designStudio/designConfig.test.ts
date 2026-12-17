@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { parseDesignConfig } from "./designConfig.ts";
 import { flattenTokens } from "./designTokens.ts";
+import { paletteHues, tailwind3ThemeTokens } from "./tailwindTheme.ts";
 
 describe("parseDesignConfig", () => {
   it("reads design.json's journey folders, source folders and app preview", () => {
@@ -65,5 +66,31 @@ describe("flattenTokens", () => {
       { name: "space.4", type: "dimension", value: "16px" },
       { name: "text.sm.size", type: "dimension", value: "14px" },
     ]);
+  });
+});
+
+describe("tailwind3ThemeTokens", () => {
+  it("names a resolved theme's values as classes, the app's own colors before Tailwind's palette", () => {
+    const steps = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900];
+    const tokens = tailwind3ThemeTokens({
+      spacing: { "2px": "2px" },
+      colors: {
+        inherit: "inherit",
+        red: Object.fromEntries(steps.map((step) => [step, `#${step}`])),
+        primary: { DEFAULT: "#2ecc71", dark: "rgb(var(--dark) / <alpha-value>)" },
+        grey: { 80: "#333333" },
+      },
+      fontSize: { xxs: ["0.625rem", { lineHeight: "1rem" }] },
+    })!;
+    expect(tokens.slice(0, 5)).toEqual([
+      { scale: "spacing", name: "2px", value: "2px" },
+      { scale: "color", name: "primary", value: "#2ecc71" },
+      { scale: "color", name: "primary-dark", value: "rgb(var(--dark) / 1)" },
+      { scale: "color", name: "grey-80", value: "#333333" },
+      { scale: "text", name: "xxs", value: "0.625rem" },
+    ]);
+    // `grey` has its own steps, so it is not summarized as a full palette.
+    expect([...paletteHues(tokens)]).toEqual(["red"]);
+    expect(tailwind3ThemeTokens("<!doctype html>")).toBeNull();
   });
 });

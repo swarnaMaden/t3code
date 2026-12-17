@@ -458,13 +458,15 @@ const makeCrashes = (onChange: () => void) => {
 
 /**
  * Forwards a request to the app's dev server, so screens open on this site's origin and can
- * post here. With `?edit`, a page comes back with the editor appended.
+ * post here. With `?edit`, a page comes back with the editor appended. A page opened while the
+ * dev server is down waits for `start`, then loads again, or shows why it did not start.
  */
 const proxyToApp = (
   app: AppTarget,
   url: URL,
   request: NodeHttp.IncomingMessage,
   response: NodeHttp.ServerResponse,
+  start: () => Promise<string | null>,
 ) => {
   const target = new URL(app.origin);
   const editing = url.searchParams.has("edit");
@@ -507,7 +509,16 @@ const proxyToApp = (
   );
   upstream.on("error", () => {
     if (response.headersSent) return response.destroy();
-    response.writeHead(502).end("The app's preview server does not answer.");
+    const reply = replyText(response);
+    const isPage = request.method === "GET" && request.headers.accept?.includes("text/html");
+    if (!isPage) return reply(502, "The app's preview server does not answer.");
+    void start().then(
+      (problem) => {
+        if (problem !== null) return reply(502, problem);
+        response.writeHead(307, { location: `${url.pathname}${url.search}` }).end();
+      },
+      () => reply(502, "The app's preview server could not be started."),
+    );
   });
   request.pipe(upstream);
 };
@@ -541,9 +552,14 @@ const proxyUpgrade = (
 /**
  * Serves the board on a loopback port and forwards other paths to the app, so screens open on
  * this origin and can post edits and crashes to it. `publish` sets what the board lists;
- * `onCrash` runs when `crashes()` changes.
+ * `onCrash` runs when `crashes()` changes; `startApp` starts the app's dev server when a page is
+ * opened while it is down, and answers with the problem when it can't.
  */
-export const designSite = (cwd: string, onCrash: () => void) =>
+export const designSite = (
+  cwd: string,
+  onCrash: () => void,
+  startApp: () => Promise<string | null>,
+) =>
   Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
@@ -560,6 +576,12 @@ export const designSite = (cwd: string, onCrash: () => void) =>
           styling: { styling: "inline", tokens: [] },
         };
         const log = makeEditLog();
+        // The board opens many pages at once; they wait for one start.
+        let starting: Promise<string | null> | null = null;
+        const start = () =>
+          (starting ??= startApp().finally(() => {
+            starting = null;
+          }));
         const sessions = new Map<string, InspectSession>();
         const sessionFor = (id: string) => {
           let session = sessions.get(id);
@@ -580,7 +602,7 @@ export const designSite = (cwd: string, onCrash: () => void) =>
         const server = NodeHttp.createServer((request, response) => {
           const url = new URL(request.url ?? "/", "http://localhost");
           if (!url.pathname.startsWith("/__studio/")) {
-            if (current.app) return proxyToApp(current.app, url, request, response);
+            if (current.app) return proxyToApp(current.app, url, request, response, start);
             return void response
               .writeHead(404, { "content-type": "text/plain; charset=utf-8" })
               .end("design/design.json declares no app preview.");
@@ -645,7 +667,8 @@ export const designSite = (cwd: string, onCrash: () => void) =>
             return;
           }
           if (url.pathname === "/__studio/tokens.json") {
-            const { styling, tokens } = current.styling;
+            const { styling } = current.styling;
+            const tokens = current.styling.tokens.filter((token) => token.scale !== "shadow");
             void readTokens(realCwd, current.tokens).then((designTokens) =>
               sendText(
                 response,
