@@ -68,7 +68,7 @@ export class DesignStudio extends Context.Service<
     readonly state: (
       input: DesignStudioInput,
     ) => Effect.Effect<DesignStudioState, DesignStudioError>;
-    /** The current state, then one value per change (screens, states, roles, titles, crashes). */
+    /** The current state, then one value per change (screens, states, roles, titles, crashes, unmocked calls). */
     readonly changes: (
       input: DesignStudioInput,
     ) => Stream.Stream<DesignStudioState, DesignStudioError>;
@@ -381,6 +381,7 @@ const make = Effect.gen(function* () {
       journeys,
       roles: yield* readExports(cwd, ROLES_FILE),
       crashes: site.crashes(),
+      unmocked: site.unmocked(),
       offSystemCount: lint.length,
       offSystem: lint.slice(0, DESIGN_LINT_LIMIT),
     } satisfies DesignStudioState;

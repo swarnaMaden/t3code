@@ -72,6 +72,18 @@ function report(crash: Crash | null) {
 }
 report(null);
 
+// Requests no mock answered on this load, for Design Studio's bar; an empty list clears the last load's.
+const missing = new Set<string>();
+let missingTimer: ReturnType<typeof setTimeout> | undefined;
+function reportUnmocked() {
+  void fetch("/__studio/unmocked", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: location.pathname, at: performance.timeOrigin + performance.now(), requests: [...missing].slice(0, 20).map((request) => request.slice(0, 2000)) }),
+  }).catch(() => undefined);
+}
+reportUnmocked();
+
 // Screens link with plain, base-free hrefs ("/prototype/<journey>/<id>"): before the browser
 // follows one, put it under the app's base and keep the role and theme.
 document.addEventListener(
@@ -129,6 +141,9 @@ const unmocked = http.all("*", ({ request }) => {
   if (own || (read && !asksForData)) return passthrough();
   const message = "No mock for " + request.method + " " + request.url + ". Add a handler to design/mocks/" + journey + "/" + screen + ".ts or design/mocks/roles.ts.";
   console.warn("[Design Studio] " + message);
+  missing.add(request.method + " " + request.url);
+  clearTimeout(missingTimer);
+  missingTimer = setTimeout(reportUnmocked, 300);
   return HttpResponse.json({ message }, { status: 501 });
 });
 

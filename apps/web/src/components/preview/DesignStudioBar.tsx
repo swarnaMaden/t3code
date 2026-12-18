@@ -1,10 +1,11 @@
 import {
   type DesignCrash,
+  type DesignUnmocked,
   type EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
   type PreviewViewportSetting,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import {
   CheckIcon,
   Columns2Icon,
@@ -19,6 +20,7 @@ import {
   SunIcon,
   TabletIcon,
   Trash2Icon,
+  UnplugIcon,
   WrenchIcon,
 } from "lucide-react";
 
@@ -51,6 +53,7 @@ import {
   locateDesignUrl,
   newEditSession,
   screenCrash,
+  screenUnmocked,
   screenKey,
 } from "./designStudioUrl";
 
@@ -98,6 +101,10 @@ export function DesignStudioBar(props: {
   readonly onViewport: (setting: PreviewViewportSetting) => void;
   /** Hands a crashed screen to the agent; missing where the composer can't take it. */
   readonly onFixCrash?: ((crash: DesignCrash, location: DesignScreenLocation) => void) | undefined;
+  /** Hands the requests no mock answered to the agent; missing where the composer can't take it. */
+  readonly onFixUnmocked?:
+    | ((unmocked: DesignUnmocked, location: DesignScreenLocation) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const studio = useDesignStudioState(props.environmentId, props.workspaceRoot);
@@ -115,6 +122,7 @@ export function DesignStudioBar(props: {
   const canCompare =
     current !== null && (current.screen.states.length > 1 || current.screen.variants.length > 0);
   const crash = location.view === "screen" ? screenCrash(studio, location.screen) : null;
+  const unmocked = location.view === "screen" ? screenUnmocked(studio, location.screen) : null;
 
   // Edit mode, and its session, stay on while moving between screens.
   const edit = location.view === "screen" ? location.edit : null;
@@ -367,6 +375,23 @@ export function DesignStudioBar(props: {
           >
             <WrenchIcon />
             {gt`Fix with agent`}
+          </Button>
+        ) : null}
+        {unmocked && location.view === "screen" && props.onFixUnmocked ? (
+          <Button
+            size="compact"
+            variant="warning-outline"
+            onClick={() => props.onFixUnmocked?.(unmocked, location)}
+            title={`${gt`No mock answered these requests, so they failed. Add them to the message for the agent.`}\n${unmocked.requests.slice(0, 5).join("\n")}`}
+          >
+            <UnplugIcon />
+            {gt`${plural(
+              { count: unmocked.requests.length },
+              {
+                one: part`${{ count: unmocked.requests.length }} request without a mock`,
+                other: part`${{ count: unmocked.requests.length }} requests without a mock`,
+              },
+            )}`}
           </Button>
         ) : null}
         {location.view === "screen" ? (

@@ -25332,6 +25332,19 @@
   "f053a75cc503a336": "Rola",
   "b750a8b5879231b2": "Ten ekran uległ awarii. Dodaj błąd do wiadomości dla agenta.",
   "ced051a68825c69d": "Napraw z agentem",
+  "ad2b1366021fefe4": "Żaden mock nie odpowiedział na te żądania, więc się nie powiodły. Dodaj je do wiadomości dla agenta.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " żądanie bez mocka"],
+        "few": [["count"], " żądania bez mocka"],
+        "many": [["count"], " żądań bez mocka"],
+        "other": [["count"], " żądania bez mocka"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Edytuj",
   "99edca29c5dce5ac": "Edycja: wybierz element, aby zmienić jego styl, kliknij dwukrotnie tekst, aby go zmienić",
   "4be3ccb7b8f694d0": "Rozmiar kart",

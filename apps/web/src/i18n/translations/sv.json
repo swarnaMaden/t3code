@@ -23490,6 +23490,17 @@
   "f053a75cc503a336": "Roll",
   "b750a8b5879231b2": "Den här skärmen kraschade. Lägg till felet i meddelandet till agenten.",
   "ced051a68825c69d": "Åtgärda med agenten",
+  "ad2b1366021fefe4": "Ingen mock besvarade de här förfrågningarna, så de misslyckades. Lägg till dem i meddelandet till agenten.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " förfrågan utan mock"],
+        "other": [["count"], " förfrågningar utan mock"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Redigera",
   "99edca29c5dce5ac": "Redigera: välj ett element för att ändra dess stil, dubbelklicka på text för att ändra den",
   "4be3ccb7b8f694d0": "Kortstorlek",

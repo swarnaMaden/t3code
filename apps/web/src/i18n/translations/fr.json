@@ -23761,6 +23761,17 @@
   "f053a75cc503a336": "Rôle",
   "b750a8b5879231b2": "Cet écran a planté. Ajoutez l’erreur au message pour l’agent.",
   "ced051a68825c69d": "Corriger avec l’agent",
+  "ad2b1366021fefe4": "Aucun mock n’a répondu à ces requêtes, elles ont donc échoué. Ajoute-les au message pour l’agent.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " requête sans mock"],
+        "other": [["count"], " requêtes sans mock"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Modifier",
   "99edca29c5dce5ac": "Modifier : sélectionnez un élément pour changer son style, double-cliquez sur du texte pour le modifier",
   "4be3ccb7b8f694d0": "Taille des cartes",

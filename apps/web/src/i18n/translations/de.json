@@ -23716,6 +23716,17 @@
   "f053a75cc503a336": "Rolle",
   "b750a8b5879231b2": "Dieser Bildschirm ist abgestürzt. Füge den Fehler der Nachricht an den Agenten hinzu.",
   "ced051a68825c69d": "Mit Agent beheben",
+  "ad2b1366021fefe4": "Kein Mock hat diese Anfragen beantwortet, daher sind sie fehlgeschlagen. Füge sie der Nachricht an den Agenten hinzu.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Anfrage ohne Mock"],
+        "other": [["count"], " Anfragen ohne Mock"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Bearbeiten",
   "99edca29c5dce5ac": "Bearbeiten: Wähle ein Element aus, um seinen Stil zu ändern, und doppelklicke auf Text, um ihn zu ändern",
   "4be3ccb7b8f694d0": "Kartengröße",

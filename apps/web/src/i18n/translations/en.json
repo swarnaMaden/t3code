@@ -23349,6 +23349,17 @@
   "f053a75cc503a336": "Role",
   "b750a8b5879231b2": "This screen crashed. Add the error to the message for the agent.",
   "ced051a68825c69d": "Fix with agent",
+  "ad2b1366021fefe4": "No mock answered these requests, so they failed. Add them to the message for the agent.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " request without a mock"],
+        "other": [["count"], " requests without a mock"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Edit",
   "99edca29c5dce5ac": "Edit: select an element to change its style, double-click text to change it",
   "4be3ccb7b8f694d0": "Card size",

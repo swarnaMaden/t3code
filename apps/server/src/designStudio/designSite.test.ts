@@ -88,6 +88,7 @@ it.effect("serves the board and its state, and forwards every other path to the 
       journeys,
       roles: [],
       crashes: [],
+      unmocked: [],
       offSystemCount: 0,
       offSystem: [],
     });
@@ -97,14 +98,14 @@ it.effect("serves the board and its state, and forwards every other path to the 
   }),
 );
 
-it.effect("keeps the newest crash report per screen, from its own pages only", () =>
+it.effect("keeps the newest crash and unmocked report per screen, from its own pages only", () =>
   Effect.gen(function* () {
     let changes = 0;
     const site = yield* designSite(makeProject(), () => changes++, neverStarts);
     const origin = site.origin.replace("localhost", "127.0.0.1");
-    const report = (body: object, from = origin) =>
+    const report = (body: object, from = origin, kind = "crash") =>
       Effect.promise(() =>
-        fetch(`${origin}/__studio/crash`, {
+        fetch(`${origin}/__studio/${kind}`, {
           method: "POST",
           headers: { "content-type": "application/json", origin: from },
           body: JSON.stringify({ path: "/prototype/a/start", ...body }),
@@ -124,5 +125,12 @@ it.effect("keeps the newest crash report per screen, from its own pages only", (
     expect(yield* report({ at: 3, crash: null })).toBe(200);
     expect(site.crashes()).toEqual([]);
     expect(changes).toBe(2);
+
+    // Unmocked requests follow the same rules, and an empty list on the next load clears them.
+    const requests = ["GET http://app.test/api/me"];
+    expect(yield* report({ at: 4, requests }, origin, "unmocked")).toBe(200);
+    expect(site.unmocked()).toEqual([{ path: "/prototype/a/start", requests }]);
+    expect(yield* report({ at: 5, requests: [] }, origin, "unmocked")).toBe(200);
+    expect(site.unmocked()).toEqual([]);
   }),
 );

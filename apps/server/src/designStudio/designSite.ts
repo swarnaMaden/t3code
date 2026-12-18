@@ -5,6 +5,7 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import {
+  DESIGN_UNMOCKED_LIMIT,
   DesignCrash,
   DesignEditSession,
   type DesignInspectCommand,
@@ -15,6 +16,7 @@ import {
   type DesignStudioState,
   type DesignStyling,
   type DesignSystemToken,
+  type DesignUnmocked,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -64,6 +66,16 @@ const CrashReport = Schema.Struct({
   ),
 });
 const decodeCrashReport = Schema.decodeUnknownOption(Schema.fromJsonString(CrashReport));
+
+/** `POST /__studio/unmocked`: the requests a screen made that no mock answered; `[]` on load. */
+const UnmockedReport = Schema.Struct({
+  path: Schema.String.check(Schema.isMaxLength(2000)),
+  at: Schema.Finite,
+  requests: Schema.Array(Schema.String.check(Schema.isMaxLength(2000))).check(
+    Schema.isMaxLength(DESIGN_UNMOCKED_LIMIT),
+  ),
+});
+const decodeUnmockedReport = Schema.decodeUnknownOption(Schema.fromJsonString(UnmockedReport));
 
 /** The app a site forwards its other paths to, and the folders its screens' text may be written in. */
 export interface AppTarget {
@@ -429,32 +441,55 @@ interface InspectSession {
 /** The screen's half of an edit session: `GET …/events` for commands, `POST` for what it reports. */
 const INSPECT_PATH = "/__studio/inspect";
 
-const MAX_CRASH_PATHS = 200;
+const MAX_REPORT_PATHS = 200;
 
 /**
- * Crashes by screen path, from `POST /__studio/crash`. A report older than the path's last one
- * is dropped, so a slow "loaded fine" cannot clear a newer crash.
+ * What screens last reported, by path: a crash, or their unmocked requests. A report older than
+ * the path's last one is dropped, so a slow "loaded fine" cannot clear a newer crash.
  */
-const makeCrashes = (onChange: () => void) => {
-  const byPath = new Map<string, { readonly at: number; readonly crash: DesignCrash | null }>();
+const makeReports = <R extends { readonly path: string; readonly at: number }, A>(
+  decode: (body: string) => Option.Option<R>,
+  value: (report: R) => A | null,
+  onChange: () => void,
+) => {
+  const byPath = new Map<string, { readonly at: number; readonly value: A | null }>();
   const handle = async (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
     const reply = replyText(response);
     if (!isOwnJsonPost(request)) return reply(403, "Forbidden");
     const body = await readBody(request, 16 * 1024);
-    const decoded = body === null ? Option.none() : decodeCrashReport(body);
+    const decoded = body === null ? Option.none() : decode(body);
     if (Option.isNone(decoded)) return reply(400, "Bad report");
-    const { path, at, crash } = decoded.value;
+    const { path, at } = decoded.value;
     reply(200, "");
     const previous = byPath.get(path);
     if (previous && previous.at > at) return;
+    const next = value(decoded.value);
     byPath.delete(path);
-    if (byPath.size >= MAX_CRASH_PATHS) byPath.delete(byPath.keys().next().value!);
-    byPath.set(path, { at, crash: crash === null ? null : { path, ...crash } });
-    if ((previous?.crash ?? null) !== null || crash !== null) onChange();
+    if (byPath.size >= MAX_REPORT_PATHS) byPath.delete(byPath.keys().next().value!);
+    byPath.set(path, { at, value: next });
+    if ((previous?.value ?? null) !== null || next !== null) onChange();
   };
-  const list = () => [...byPath.values()].flatMap((entry) => (entry.crash ? [entry.crash] : []));
+  const list = () => [...byPath.values()].flatMap((entry) => (entry.value ? [entry.value] : []));
   return { handle, list };
 };
+
+const makeCrashes = (onChange: () => void) =>
+  makeReports(
+    decodeCrashReport,
+    (report): DesignCrash | null =>
+      report.crash === null ? null : { path: report.path, ...report.crash },
+    onChange,
+  );
+
+const makeUnmocked = (onChange: () => void) =>
+  makeReports(
+    decodeUnmockedReport,
+    (report): DesignUnmocked | null =>
+      report.requests.length === 0
+        ? null
+        : { path: report.path, requests: report.requests.slice(0, DESIGN_UNMOCKED_LIMIT) },
+    onChange,
+  );
 
 /**
  * Forwards a request to the app's dev server, so screens open on this site's origin and can
@@ -568,6 +603,7 @@ export const designSite = (
         const listeners = new Set<NodeHttp.ServerResponse>();
         const upgraded = new Set<NodeNet.Socket>();
         const crashes = makeCrashes(onCrash);
+        const unmocked = makeUnmocked(onCrash);
         let stateJson = '{"journeys":[],"roles":[]}';
         let current: Current = {
           app: null,
@@ -615,6 +651,9 @@ export const designSite = (
           }
           if (request.method === "POST" && url.pathname === "/__studio/crash") {
             return void crashes.handle(request, response);
+          }
+          if (request.method === "POST" && url.pathname === "/__studio/unmocked") {
+            return void unmocked.handle(request, response);
           }
           if (request.method === "POST" && url.pathname === "/__studio/style") {
             return void handleStyleEdit(realCwd, current, log, request, response);
@@ -732,6 +771,7 @@ export const designSite = (
             current = { ...current, app, tokens, styling };
           },
           crashes: crashes.list,
+          unmocked: unmocked.list,
         };
       },
       catch: (cause) =>
@@ -748,11 +788,12 @@ export const designSite = (
         server.closeAllConnections();
       }),
   ).pipe(
-    Effect.map(({ origin, publish, setApp, crashes, inspect, command }) => ({
+    Effect.map(({ origin, publish, setApp, crashes, unmocked, inspect, command }) => ({
       origin,
       publish,
       setApp,
       crashes,
+      unmocked,
       inspect,
       command,
     })),

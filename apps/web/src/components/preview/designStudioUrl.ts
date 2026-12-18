@@ -3,6 +3,7 @@ import type {
   DesignJourney,
   DesignScreen,
   DesignStudioState,
+  DesignUnmocked,
   PreviewAnnotationPayload,
 } from "@t3tools/contracts";
 import { randomUUID } from "~/lib/utils";
@@ -105,6 +106,49 @@ export function locateDesignUrl(studio: DesignStudioState, url: string): DesignL
 export function screenCrash(studio: DesignStudioState, screen: DesignScreen): DesignCrash | null {
   const path = urlBase(screen.url)?.parsed.pathname;
   return studio.crashes.find((crash) => crash.path === path) ?? null;
+}
+
+/** The requests no mock answered on the screen's last load, if any. */
+export function screenUnmocked(
+  studio: DesignStudioState,
+  screen: DesignScreen,
+): DesignUnmocked | null {
+  const path = urlBase(screen.url)?.parsed.pathname;
+  return studio.unmocked.find((entry) => entry.path === path) ?? null;
+}
+
+/** "Add mocks with agent": the failed requests as a preview annotation for the composer. */
+export function designUnmockedAnnotation(input: {
+  readonly id: string;
+  readonly unmocked: DesignUnmocked;
+  readonly location: DesignScreenLocation;
+  readonly url: string;
+  readonly createdAt: string;
+}): PreviewAnnotationPayload {
+  const { unmocked, location } = input;
+  const mocks = location.screen.file.replace(
+    /^.*?([^/]+)\/([^/]+?)(--[\w-]+)?\.[jt]sx$/,
+    "design/mocks/$1/$2.ts",
+  );
+  const comment = [
+    "Mock these requests for this Design Studio screen. No mock answered them, so they failed and the app showed an error:",
+    ...unmocked.requests.map((request) => `- ${request}`),
+    `Add handlers to the screen's states in ${mocks}, or to design/mocks/roles.ts when every screen makes the call.`,
+    `Screen file: ${location.screen.file}`,
+    `Screen: ${input.url}`,
+  ].join("\n");
+  return {
+    id: input.id,
+    pageUrl: input.url,
+    pageTitle: `${location.journey.title ?? location.journey.name} › ${location.screen.title ?? location.screen.id}`,
+    comment,
+    elements: [],
+    regions: [],
+    strokes: [],
+    styleChanges: [],
+    screenshot: null,
+    createdAt: input.createdAt,
+  };
 }
 
 /**

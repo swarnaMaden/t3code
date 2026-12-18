@@ -23662,6 +23662,17 @@
   "f053a75cc503a336": "Função",
   "b750a8b5879231b2": "Esta tela falhou. Adicione o erro à mensagem para o agente.",
   "ced051a68825c69d": "Corrigir com o agente",
+  "ad2b1366021fefe4": "Nenhum mock respondeu a estas requisições, então elas falharam. Adicione-as à mensagem para o agente.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " requisição sem mock"],
+        "other": [["count"], " requisições sem mock"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Editar",
   "99edca29c5dce5ac": "Editar: selecione um elemento para mudar o estilo e clique duas vezes no texto para alterá-lo",
   "4be3ccb7b8f694d0": "Tamanho dos cartões",

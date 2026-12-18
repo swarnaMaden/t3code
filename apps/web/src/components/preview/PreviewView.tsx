@@ -80,7 +80,7 @@ import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { DesignStudioBar } from "./DesignStudioBar";
 import { DesignStudioInspector } from "./DesignStudioInspector";
-import { designCrashAnnotation } from "./designStudioUrl";
+import { designCrashAnnotation, designUnmockedAnnotation } from "./designStudioUrl";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
@@ -1096,6 +1096,19 @@ export function PreviewView({
               designCrashAnnotation({
                 id: randomUUID(),
                 crash,
+                location,
+                url,
+                createdAt: new Date().toISOString(),
+              }),
+            );
+            composerRef?.current?.focusAtEnd();
+          }}
+          onFixUnmocked={(unmocked, location) => {
+            addPreviewAnnotation(
+              threadRef,
+              designUnmockedAnnotation({
+                id: randomUUID(),
+                unmocked,
                 location,
                 url,
                 createdAt: new Date().toISOString(),

@@ -23653,6 +23653,17 @@
   "f053a75cc503a336": "Rol",
   "b750a8b5879231b2": "Esta pantalla falló. Añade el error al mensaje para el agente.",
   "ced051a68825c69d": "Arreglar con el agente",
+  "ad2b1366021fefe4": "Ningún mock respondió a estas solicitudes, así que fallaron. Añádelas al mensaje para el agente.",
+  "ea48acf2bb229643": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " solicitud sin mock"],
+        "other": [["count"], " solicitudes sin mock"]
+      }
+    ]
+  ],
   "37c5aac238dccc97": "Editar",
   "99edca29c5dce5ac": "Editar: selecciona un elemento para cambiar su estilo y haz doble clic en el texto para cambiarlo",
   "4be3ccb7b8f694d0": "Tamaño de tarjeta",

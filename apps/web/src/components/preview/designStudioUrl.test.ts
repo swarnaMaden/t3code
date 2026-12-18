@@ -42,6 +42,7 @@ const studio: DesignStudioState = {
   ],
   roles: ["member", "admin"],
   crashes: [{ path: "/prototype/checkout/cart", source: "react", message: "boom", file: null }],
+  unmocked: [],
   offSystemCount: 0,
   offSystem: [],
 };

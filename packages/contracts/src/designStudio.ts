@@ -46,6 +46,17 @@ export const DesignCrash = Schema.Struct({
 });
 export type DesignCrash = typeof DesignCrash.Type;
 
+/** Requests a screen made that no mock answered, so they failed: e.g. `GET https://api.test/me`. */
+export const DesignUnmocked = Schema.Struct({
+  /** URL path of the screen that reported them, e.g. `/prototype/checkout/cart`. */
+  path: Schema.String,
+  requests: Schema.Array(Schema.String),
+});
+export type DesignUnmocked = typeof DesignUnmocked.Type;
+
+/** At most this many unmocked requests are kept per screen. */
+export const DESIGN_UNMOCKED_LIMIT = 20;
+
 /**
  * A value in a prototype that is not from the design system: an arbitrary Tailwind value
  * (`p-[13px]`), a raw hex color or a raw pixel length.
@@ -74,6 +85,8 @@ export const DesignStudioState = Schema.Struct({
   roles: Schema.Array(TrimmedNonEmptyString),
   /** Screens whose last load crashed and has not recovered. */
   crashes: Schema.Array(DesignCrash),
+  /** Screens whose last load made requests no mock answered. */
+  unmocked: Schema.Array(DesignUnmocked),
   /** How many values in the prototypes are off the design system. */
   offSystemCount: Schema.Int,
   /** The first of them, by file. */
