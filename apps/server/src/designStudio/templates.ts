@@ -151,6 +151,33 @@ async function controlledByWorker() {
   await new Promise(() => undefined);
 }
 
+// MSW re-serializes every cookie the page can read and throws on a name the cookie spec forbids,
+// e.g. "mp_<TOKEN>_mixpanel" left on this host by another app, failing every request. Cookies
+// ignore the port, so hide such names from this page (and say which), instead of all screens failing.
+const COOKIE_NAME = /^[!#$%&'*+\-.^_\x60|~0-9A-Za-z]+$/;
+const cookieAccess = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+const hiddenCookies = new Set<string>();
+if (cookieAccess?.get && cookieAccess.set) {
+  const { get, set } = cookieAccess;
+  Object.defineProperty(document, "cookie", {
+    configurable: true,
+    get: () =>
+      String(get.call(document))
+        .split(/;\s*/)
+        .filter((pair) => {
+          const name = pair.split("=")[0]?.trim() ?? "";
+          if (name === "" || COOKIE_NAME.test(name)) return true;
+          if (!hiddenCookies.has(name)) {
+            hiddenCookies.add(name);
+            console.warn("[Design Studio] Hiding cookie \"" + name + "\" from this prototype: its name is not valid, and MSW fails every request on it. Delete it for " + location.hostname + " in the browser's site data.");
+          }
+          return false;
+        })
+        .join("; "),
+    set: (value: string) => set.call(document, value),
+  });
+}
+
 /** MSW with the screen's state and the role. State handlers come first, so they win. */
 const mocksReady = (async () => {
   const scenarios = (await mocks["${design}/mocks/" + journey + "/" + screen + ".ts"]?.()) ?? {};
