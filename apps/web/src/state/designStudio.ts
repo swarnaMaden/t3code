@@ -2,15 +2,15 @@ import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "@t3tools/client-runtime/state/runtime";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type DesignInspectEvent,
   type DesignSelection,
   type DesignStudioState,
   type DesignStyling,
   type DesignToken,
-  type EnvironmentId,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/designStudio";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Stream from "effect/Stream";
 
 import { connectionAtomRuntime } from "../connection/runtime";

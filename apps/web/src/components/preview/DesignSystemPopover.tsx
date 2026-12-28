@@ -1,4 +1,5 @@
-import type { DesignComponent, DesignStudioState, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesignComponent, DesignStudioState } from "@t3tools/contracts/designStudio";
 import { T, Var, useGT } from "gt-react";
 import { ShapesIcon } from "lucide-react";
 import { useState } from "react";

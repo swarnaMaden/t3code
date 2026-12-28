@@ -1,4 +1,4 @@
-import type { DesignForcedState, DesignStyleProperty } from "@t3tools/contracts";
+import type { DesignForcedState, DesignStyleProperty } from "@t3tools/contracts/designStudio";
 
 /**
  * Tailwind class edits for the design panel: which utilities in a class list set a property,

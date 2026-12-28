@@ -19,7 +19,7 @@ import {
   type DesignSystem,
   type DesignSystemToken,
   type DesignVariantInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/designStudio";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";

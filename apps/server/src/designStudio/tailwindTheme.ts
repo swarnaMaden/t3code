@@ -1,4 +1,4 @@
-import type { DesignSystemToken } from "@t3tools/contracts";
+import type { DesignSystemToken } from "@t3tools/contracts/designStudio";
 
 /**
  * The design-system values of a Tailwind app, as class names: `4` (spacing), `primary`, `lg`.

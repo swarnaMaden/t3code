@@ -1,4 +1,4 @@
-import type { DesignStudioState } from "@t3tools/contracts";
+import type { DesignStudioState } from "@t3tools/contracts/designStudio";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

@@ -1,10 +1,6 @@
-import {
-  type DesignCrash,
-  type DesignUnmocked,
-  type EnvironmentId,
-  FILL_PREVIEW_VIEWPORT,
-  type PreviewViewportSetting,
-} from "@t3tools/contracts";
+import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type DesignCrash, type DesignUnmocked } from "@t3tools/contracts/designStudio";
+import { FILL_PREVIEW_VIEWPORT, type PreviewViewportSetting } from "@t3tools/contracts/preview";
 import { part, plural, useGT } from "gt-react";
 import {
   CheckIcon,

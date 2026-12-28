@@ -1,4 +1,5 @@
-import { type DesignSystemToken, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { type DesignSystemToken } from "@t3tools/contracts/designStudio";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
 import * as DesignStudio from "../../../designStudio/DesignStudio.ts";

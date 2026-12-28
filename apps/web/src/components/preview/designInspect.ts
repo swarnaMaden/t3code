@@ -1,4 +1,4 @@
-import type { DesignStyleProperty, DesignToken } from "@t3tools/contracts";
+import type { DesignStyleProperty, DesignToken } from "@t3tools/contracts/designStudio";
 
 /** What a token is for, guessed from its name and value; a field offers tokens of its kinds. */
 export type TokenKind =

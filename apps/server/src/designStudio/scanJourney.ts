@@ -1,4 +1,4 @@
-import type { DesignJourney, DesignScreen } from "@t3tools/contracts";
+import type { DesignJourney, DesignScreen } from "@t3tools/contracts/designStudio";
 
 interface JourneyFile {
   readonly title?: unknown;

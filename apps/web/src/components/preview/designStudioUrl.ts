@@ -4,8 +4,8 @@ import type {
   DesignScreen,
   DesignStudioState,
   DesignUnmocked,
-  PreviewAnnotationPayload,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/designStudio";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
 import { randomUUID } from "~/lib/utils";
 
 export const DESIGN_THEMES = ["system", "light", "dark"] as const;

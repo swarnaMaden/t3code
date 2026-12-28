@@ -1,4 +1,8 @@
-import { DesignForcedState, DesignStyleChanges, DesignStyleProperty } from "@t3tools/contracts";
+import {
+  DesignForcedState,
+  DesignStyleChanges,
+  DesignStyleProperty,
+} from "@t3tools/contracts/designStudio";
 import * as Schema from "effect/Schema";
 
 /**

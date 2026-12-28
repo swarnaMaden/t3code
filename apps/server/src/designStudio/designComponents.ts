@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- pure posix joins of workspace-relative paths.
 import * as NodePath from "node:path";
 
-import type { DesignComponent, DesignLintIssue } from "@t3tools/contracts";
+import type { DesignComponent, DesignLintIssue } from "@t3tools/contracts/designStudio";
 import type * as Babel from "@babel/types";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
