@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { entryFromIndexHtml, relativeImport, viteBase, wireEntry } from "./reactApp.ts";
+import {
+  entryFromIndexHtml,
+  relativeImport,
+  viteBase,
+  wireEntry,
+  wireViteConfig,
+} from "./reactApp.ts";
 import { needsRefresh, STUDIO_ROOT_MARKER, studioRootTsx } from "./templates.ts";
 
 describe("entryFromIndexHtml", () => {
@@ -8,6 +14,8 @@ describe("entryFromIndexHtml", () => {
     const html = `<script src="https://cdn.test/x.js"></script>
 <script src="/src/main.tsx" type="module"></script>`;
     expect(entryFromIndexHtml(html)).toBe("src/main.tsx");
+    expect(entryFromIndexHtml(html.replace("/src", "%BASE_URL%src"))).toBe("src/main.tsx");
+    expect(entryFromIndexHtml(html.replace("/src", "%BASE_URL%/src"))).toBe("src/main.tsx");
     expect(entryFromIndexHtml("<script>1</script>")).toBeNull();
   });
 });
@@ -34,6 +42,20 @@ createRoot(document.getElementById("root")!).render(
   it("leaves an entry it cannot wrap safely to the agent", () => {
     expect(wireEntry(MAIN.replace("<Root />", "<Root theme={theme} />"), "./prototype")).toBeNull();
     expect(wireEntry(`${MAIN}\nrender(<Root />);`, "./prototype")).toBeNull();
+  });
+});
+
+describe("wireViteConfig", () => {
+  const added = 'import { studioSource } from "./studioSource";\n';
+
+  it("keeps directives that only work at the top of the file above its import", () => {
+    const imports = `/// <reference types="vitest/config" />\nimport { defineConfig } from "vite";\n`;
+    expect(
+      wireViteConfig(`${imports}\nexport default defineConfig({ plugins: [] });`, "./studioSource"),
+    ).toBe(`${imports}${added}\nexport default defineConfig({ plugins: [studioSource(), ] });`);
+    expect(wireViteConfig("// @ts-check\nexport default { plugins: [] };", "./studioSource")).toBe(
+      `// @ts-check\n${added}export default { plugins: [studioSource(), ] };`,
+    );
   });
 });
 

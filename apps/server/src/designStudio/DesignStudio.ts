@@ -48,7 +48,7 @@ import {
   scanComponentFile,
 } from "./designComponents.ts";
 import { DESIGN_CONFIG_FILE, type DesignConfig, parseDesignConfig } from "./designConfig.ts";
-import { type AppStyling, designSite } from "./designSite.ts";
+import { type AppStyling, designSite, readTokens } from "./designSite.ts";
 import * as ReactApp from "./reactApp.ts";
 import { parseMockExports, scanJourney, screenVariant } from "./scanJourney.ts";
 import {
@@ -57,6 +57,7 @@ import {
   tailwind4Tokens,
   tailwindMajor,
 } from "./tailwindTheme.ts";
+import type { DesignToken } from "./designTokens.ts";
 import * as Templates from "./templates.ts";
 
 type DesignSite = Effect.Success<ReturnType<typeof designSite>>;
@@ -95,6 +96,10 @@ export class DesignStudio extends Context.Service<
     readonly components: (
       input: DesignStudioInput,
     ) => Effect.Effect<DesignSystem, DesignStudioError>;
+    /** Tokens of the file design.json names (`"tokens"`), by dotted name; empty without one. */
+    readonly designTokens: (
+      input: DesignStudioInput,
+    ) => Effect.Effect<ReadonlyArray<DesignToken>, DesignStudioError>;
     /**
      * Makes a screen variant its default (the old default stays as the `previous` variant), or
      * deletes it.
@@ -1048,6 +1053,17 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const designTokens: DesignStudio["Service"]["designTokens"] = Effect.fn(
+    "DesignStudio.designTokens",
+  )(function* ({ cwd }) {
+    yield* guard(cwd);
+    const { tokens } = yield* readConfig(cwd);
+    const realCwd = yield* fs
+      .realPath(cwd)
+      .pipe(Effect.mapError(failure(cwd, "Could not read the design tokens.")));
+    return yield* Effect.promise(() => readTokens(realCwd, tokens));
+  });
+
   const variant: DesignStudio["Service"]["variant"] = Effect.fn("DesignStudio.variant")(
     function* (input) {
       yield* guard(input.cwd);
@@ -1095,6 +1111,7 @@ const make = Effect.gen(function* () {
     inspect,
     inspectCommand,
     components,
+    designTokens,
     variant,
   });
 });

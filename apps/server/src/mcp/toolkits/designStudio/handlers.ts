@@ -61,7 +61,18 @@ export const layer = McpToolAccess.toLayer(DesignStudioToolkit, {
       const designStudio = yield* DesignStudio.DesignStudio;
       const cwd = yield* callerCwd;
       const system = yield* designStudio.components({ cwd }).pipe(Effect.mapError(toFailure));
-      return { ...system, tokens: summarizeTokens(system.tokens) };
+      const tokens = summarizeTokens(system.tokens);
+      // A Tailwind app writes classes, so raw values would lead away from its theme.
+      const designTokens =
+        system.styling === "tailwind"
+          ? []
+          : yield* designStudio.designTokens({ cwd }).pipe(Effect.mapError(toFailure));
+      if (designTokens.length === 0) return { ...system, tokens };
+      return {
+        ...system,
+        tokens,
+        designTokens: Object.fromEntries(designTokens.map(({ name, value }) => [name, value])),
+      };
     }),
   ),
   design_init: McpToolAccess.actsAsCaller(() =>

@@ -417,8 +417,8 @@ const handleRevert = async (
   }
 };
 
-/** `GET /__studio/tokens.json`: design.json's tokens, flattened; `[]` without any. */
-const readTokens = async (cwd: string, tokens: string | null) => {
+/** The tokens file design.json names, flattened; `[]` without any. `cwd` is a real path. */
+export const readTokens = async (cwd: string, tokens: string | null) => {
   const real = tokens === null ? null : await resolveWorkspaceFile(cwd, tokens);
   if (real === null) return [];
   try {

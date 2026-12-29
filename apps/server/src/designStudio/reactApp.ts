@@ -39,9 +39,25 @@ export const entryFromIndexHtml = (html: string): string | null => {
   for (const tag of html.matchAll(/<script\b[^>]*>/g)) {
     if (!/\btype=["']module["']/.test(tag[0])) continue;
     const src = /\bsrc=["']([^"']+)["']/.exec(tag[0])?.[1];
-    if (src && !/^(https?:)?\/\//.test(src)) return src.replace(/^\.?\//, "");
+    // Vite replaces %BASE_URL% with the base path, which the app folder is served under.
+    const path = src?.replace(/^%BASE_URL%\/?/, "/");
+    if (path && !/^(https?:)?\/\//.test(path)) return path.replace(/^\.?\//, "");
   }
   return null;
+};
+
+/**
+ * `source` with an import line after its other imports, where import-order lint rules expect a
+ * relative one. Without any, after the leading `//` lines: `/// <reference>` and `// @ts-check`
+ * only work at the top of a file.
+ */
+const addImport = (source: string, line: string): string => {
+  const last = [...source.matchAll(/^import\b[^;"'(]*["'][^"']+["'];?[^\n]*\n/gm)].at(-1);
+  const at =
+    last === undefined
+      ? /^(?:[^\S\n]*(?:\/\/[^\n]*)?\n)*/.exec(source)![0].length
+      : last.index + last[0].length;
+  return `${source.slice(0, at)}${line}\n${source.slice(at)}`;
 };
 
 /**
@@ -59,10 +75,7 @@ export const wireEntry = (source: string, importPath: string): string | null => 
   const wrapped = `<WithPrototypes><${name} /></WithPrototypes>`;
   const body =
     source.slice(0, element.index) + wrapped + source.slice(element.index + element[0].length);
-  // After the other imports, where import-order lint rules expect a relative one.
-  const last = [...body.matchAll(/^import\b[^;"'(]*["'][^"']+["'];?[^\n]*\n/gm)].at(-1);
-  const at = last === undefined ? 0 : last.index + last[0].length;
-  return `${body.slice(0, at)}import { WithPrototypes } from "${importPath}";\n${body.slice(at)}`;
+  return addImport(body, `import { WithPrototypes } from "${importPath}";`);
 };
 
 /**
@@ -76,7 +89,7 @@ export const wireViteConfig = (source: string, importPath: string): string | nul
   if (lists.length !== 1 || !list) return null;
   const at = list.index + list[0].length;
   const body = `${source.slice(0, at)}studioSource(), ${source.slice(at)}`;
-  return `import { studioSource } from "${importPath}";\n${body}`;
+  return addImport(body, `import { studioSource } from "${importPath}";`);
 };
 
 /**

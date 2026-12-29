@@ -48,12 +48,14 @@ const DesignInitTool = Tool.make("design_init", {
 const DesignComponentsTool = Tool.make("design_components", {
   ...shared,
   description:
-    "List the app's design system: its components (import path, props and variants, use) and tokens by scale (Tailwind class names, or CSS variables). Build prototype screens from these, not raw markup or arbitrary values.",
+    "List the app's design system: its components (import path, props and variants, use) and tokens by scale (Tailwind class names, or CSS variables). `designTokens` has the values of the tokens file design.json names; the app may not load those as CSS, so write the value. Build prototype screens from these, not raw markup or arbitrary values.",
   success: Schema.Struct({
     styling: DesignStyling,
     components: Schema.Array(DesignComponent),
     /** Token names by scale, e.g. `color: "primary, muted-foreground, …"`. */
     tokens: Schema.Record(Schema.String, Schema.String),
+    /** Value by name, e.g. `"space.4": "16px"`. Absent without any, and in a Tailwind app. */
+    designTokens: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   }),
 })
   .annotate(Tool.Title, "Read the design system")
